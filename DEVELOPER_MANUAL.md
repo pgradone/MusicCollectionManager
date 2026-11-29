@@ -357,16 +357,17 @@ SQLite is confined to the database layer. Everything above it, meaning every ser
 | Place | What is SQLite-specific |
 | --- | --- |
 | `core/database.py` (about 620 lines) | The only module that imports `sqlite3`. Connecting, `PRAGMA foreign_keys`, `BEGIN`, mapping errors to `ConnectionError` / `QueryError`, schema introspection (`PRAGMA table_info`, `foreign_key_list`, `index_list`, `sqlite_master`), rows as `sqlite3.Row`, and the maintenance helpers `vacuum`, `analyze`, `integrity_check`. |
-| `core/repository.py` (about 980 lines) | Builds all the SQL, and with it the dialect: `?` placeholders (five spots: three `WHERE` clauses, the `INSERT` values, the `UPDATE` assignments), double-quoted identifiers (`_quote_identifier`, one method), and paging (`_paging_sql`, one method, including SQLite's `LIMIT -1`). |
+| `core/dialect.py` | `SqlDialect` says how a database spells the three things that differ in the SQL the repository writes: value placeholders, identifier quoting and `LIMIT` / `OFFSET`. `SqliteDialect` (`?`, `"double quotes"`, `LIMIT n OFFSET m` with SQLite's `LIMIT -1`) is the only place those are written. `DatabaseManager.dialect` declares which dialect a database uses. |
+| `core/repository.py` (about 980 lines) | Builds all the SQL statements, but takes the placeholder, the quoting and the paging text from `self.dialect` (the database's own unless one is passed in). The statements themselves are plain `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `COUNT(*)`. |
 | `core/schema.py`, `core/relationships.py` | Built from what the database layer reports. Rule names such as `NO ACTION` and declared type names such as `INTEGER` are SQLite's; `_has_numeric_affinity()` recognises numeric types by name fragments (`INT`, `REAL`, `NUM`, `DEC`, ...). |
 | `core/backup.py` | Copies the database file, which suits SQLite and a closed Access file, not a database server. |
 
 ### The interface the upper layers really use
-Of everything `DatabaseManager` offers, the layers above it call only these: `connect`, `disconnect`, `commit`, `execute`, `fetchone`, `fetchall`, `transaction`, and the schema reads `tables`, `columns`, `foreign_keys`, `indexes` and `primary_key`. That is the seam. A new backend has to provide those, returning rows that can be indexed by column name, and reports problems as `QueryError` / `ConnectionError`. The maintenance helpers (`vacuum`, `analyze`, `integrity_check`) are SQLite-only and are not called from anywhere outside `core/database.py`; they are candidates to move into a SQLite-specific part or to remove.
+Of everything `DatabaseManager` offers, the layers above it call only these: `connect`, `disconnect`, `commit`, `execute`, `fetchone`, `fetchall`, `transaction`, and the schema reads `tables`, `columns`, `foreign_keys`, `indexes` and `primary_key`. That is the seam, together with the `dialect` attribute. A new backend has to provide those, returning rows that can be indexed by column name, and reports problems as `QueryError` / `ConnectionError`. The maintenance helpers (`vacuum`, `analyze`, `integrity_check`) are SQLite-only and are not called from anywhere outside `core/database.py`; they are candidates to move into a SQLite-specific part or to remove.
 
 ### What it would take
 1. Write the backend's manager: connect from a connection string (today `DatabaseManager` and `config.DATABASE_FILE` assume a file path), read that database's own catalog for the schema calls, and translate its errors.
-2. Let `Repository` ask a small dialect object for the placeholder style, identifier quoting and paging text. Paging and quoting are already one method each; the five placeholder spots are the remaining work.
+2. Write a `SqlDialect` for it (three small methods) and declare it as the new manager's `dialect`. `Repository` already asks the dialect for everything, so nothing in it changes. Numbered placeholders such as Oracle's `:1` are supported: the repository passes each placeholder's position within the statement.
 3. Give the new backend its own backup method, and its own test database. The test fixtures currently point at SQLite files.
 4. Review the assumptions below.
 
@@ -376,7 +377,7 @@ Of everything `DatabaseManager` offers, the layers above it call only these: `co
 - **Foreign keys never cascade** (*checked* by `tests/test_schema_assumptions.py`, against both the real and the test database). Undo delete depends on it: a row that others depend on cannot be deleted, so a successful delete removes exactly one row. The same test checks that each main table has a single-column primary key.
 - **Oracle details.** Quoted identifiers are case-sensitive; an empty string is the same as `NULL`; and columns such as `Catalog#` and `Collection Media Condition` must stay quoted. Identifiers are already always quoted.
 - **Whole-table reads.** The report, search and Discogs services read whole tables with `Repository.all()` and work in Python. That is fine for thousands of rows and would need database-side filtering for very large tables.
-- **Dialect text is pinned by tests.** `tests/test_repository_dialect.py` checks the paging clause for every combination and that a lookup by key sends no paging syntax.
+- **The dialect is pinned by tests.** `tests/test_repository_dialect.py` checks SQLite's spelling, and runs the whole repository (insert, get, find with paging, count, update, delete) through a deliberately different dialect, with numbered `?1` placeholders and `[bracketed]` names, to prove nothing is written outside the dialect and that every statement numbers its values correctly. It cannot prove a real second database works; only trying one can.
 
 ### What is not about the database
 The services and the window are about *music*: table names, `MAIN_TABLES`, `SOFT_FOREIGN_KEYS`, `REPORT_DEFINITIONS`, the Discogs tab. A different collection (for example videos) would replace `services/` and those lists and keep `core/`. That follows the design choice of a generic engine with domain services on top.
@@ -404,7 +405,7 @@ Use `python -m pytest` rather than `pytest` so it works even when the Scripts fo
 Tests cover the repository, CRUD, validation, composite keys, transactions, foreign keys, relationship operations, every service, export, import, startup and the main window.
 
 ### Conventions
-- **Assumption tests.** `tests/test_schema_assumptions.py` (no cascading foreign keys, single-column keys on the main tables) runs against the real database read-only as well as the test copy; `tests/test_repository_dialect.py` pins the SQL dialect text. Both explain what to do if they fail.
+- **Assumption tests.** `tests/test_schema_assumptions.py` (no cascading foreign keys, single-column keys on the main tables) runs against the real database read-only as well as the test copy; `tests/test_repository_dialect.py` pins the SQL dialect and exercises the repository through another one. Both explain what to do if they fail.
 - **Test database.** Tests that write use `tests/Musi_crud_test.db`, never `Musi.db`. In window tests use the `crud_window` fixture, which constructs `MainWindow` and then points it at that database.
 - **`crud_window` caveat.** `MainWindow` loads its first table from the production database before the fixture redirects it. Call `load_table_data()` yourself after creating rows, and remember that `_navigate_to_related_value()` only reloads if the table combo's selection really changes.
 - **Never assume production data.** `Musi.db` changes as it is used (a report that had rows can become empty). Create synthetic rows with an unmistakable prefix such as `Zzz`, assert on those, and delete them in `finally`. Assert before/after differences, not absolute counts.

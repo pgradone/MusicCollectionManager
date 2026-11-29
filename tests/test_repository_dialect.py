@@ -4,16 +4,26 @@ Music Collection Manager
 Repository Dialect Tests
 =========================================================
 
-Milestone 8A (1/N)
+Milestone 8B (1/N)
 
-The repository's SQL dialect text is kept in as few places as
-possible so that another database could replace it. These tests pin
-down the paging clause (the one place LIMIT / OFFSET is spelled) and
-check that the by-key lookup carries no paging syntax at all.
+core/dialect.py holds the few SQL facts that differ between
+databases: placeholder style, identifier quoting, and paging. These
+tests
+
+* pin down the SQLite dialect text,
+* prove Repository takes all of those from the dialect by running it
+  through a deliberately different one (numbered ?1 ?2 placeholders
+  and [bracketed] names, both of which SQLite also accepts) and
+  checking that every statement is numbered correctly and every
+  operation gives the same answers, and
+* check the lookup by key sends no paging syntax.
+
+They run against the dedicated CRUD test database.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -21,10 +31,26 @@ from typing import Any
 import pytest
 
 from core.context import DatabaseContext
+from core.dialect import SQLITE, SqlDialect, SqliteDialect
 from core.repository import Repository, RepositoryValidationError, repository_for
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 TEST_DATABASE = PROJECT_ROOT / "tests" / "Musi_crud_test.db"
+
+
+class NumberedBracketDialect(SqliteDialect):
+    """Not a real database: SQLite's own alternative spellings."""
+
+    name = "numbered placeholders, bracketed names"
+
+    def placeholder(self, position: int) -> str:
+        return f"?{position}"
+
+    def quote_identifier(self, identifier: str) -> str:
+        return f"[{identifier}]"
+
+
+ALTERNATIVE = NumberedBracketDialect()
 
 
 @pytest.fixture()
@@ -42,6 +68,24 @@ def context() -> Iterator[DatabaseContext]:
         db_context.database.database = original_path
 
 
+# ============================================================
+# The SQLite dialect
+# ============================================================
+
+
+def test_sqlite_is_the_default_dialect(context: DatabaseContext) -> None:
+    assert isinstance(context.database.dialect, SqliteDialect)
+    assert repository_for(context, "Artists").dialect is context.database.dialect
+
+
+def test_sqlite_dialect_spells_placeholders_and_names() -> None:
+    assert SQLITE.placeholder(1) == "?"
+    assert SQLITE.placeholder(7) == "?"
+    assert SQLITE.quote_identifier("Artists") == '"Artists"'
+    assert SQLITE.quote_identifier("Catalog#") == '"Catalog#"'
+    assert SQLITE.quote_identifier('odd"name') == '"odd""name"'
+
+
 @pytest.mark.parametrize(
     ("limit", "offset", "expected_sql", "expected_parameters"),
     [
@@ -54,56 +98,227 @@ def context() -> Iterator[DatabaseContext]:
         (None, 10, " LIMIT -1 OFFSET ?", [10]),
     ],
 )
-def test_paging_sql(
+def test_sqlite_paging(
     limit: int | None,
     offset: int | None,
     expected_sql: str,
     expected_parameters: list[Any],
 ) -> None:
-    assert Repository._paging_sql(limit, offset) == (
-        expected_sql,
-        expected_parameters,
-    )
+    assert SQLITE.paging(limit, offset, 1) == (expected_sql, expected_parameters)
+    # '?' is not numbered, so where the values start does not matter.
+    assert SQLITE.paging(limit, offset, 9) == (expected_sql, expected_parameters)
+
+
+@pytest.mark.parametrize(
+    ("limit", "offset", "expected_sql"),
+    [
+        (5, 10, " LIMIT ?3 OFFSET ?4"),
+        (5, None, " LIMIT ?3"),
+        (None, 10, " LIMIT -1 OFFSET ?3"),
+    ],
+)
+def test_a_numbered_dialect_continues_numbering_after_earlier_values(
+    limit: int | None, offset: int | None, expected_sql: str
+) -> None:
+    sql, _ = ALTERNATIVE.paging(limit, offset, 3)
+
+    assert sql == expected_sql
 
 
 @pytest.mark.parametrize(
     ("limit", "offset", "message"),
     [(-1, None, "limit"), (None, -1, "offset"), (3, -2, "offset")],
 )
-def test_paging_sql_rejects_negative_values(
-    limit: int | None, offset: int | None, message: str
+def test_negative_paging_values_are_rejected(
+    context: DatabaseContext,
+    limit: int | None,
+    offset: int | None,
+    message: str,
 ) -> None:
-    with pytest.raises(RepositoryValidationError, match=message):
-        Repository._paging_sql(limit, offset)
-
-
-def test_all_and_find_use_the_same_paging(context: DatabaseContext) -> None:
     artists = repository_for(context, "Artists")
 
-    assert len(artists.all(limit=3, offset=2)) == 3
-    assert len(artists.find({}, limit=3, offset=2)) == 3
-    assert [r["ArtistID"] for r in artists.all(limit=3, offset=2)] == [
-        r["ArtistID"] for r in artists.find({}, limit=3, offset=2)
-    ]
-    # offset without limit still works
-    assert len(artists.all(offset=len(artists.all()) - 2)) == 2
+    with pytest.raises(RepositoryValidationError, match=message):
+        artists.all(limit=limit, offset=offset)
+
+
+def test_an_empty_identifier_is_rejected(context: DatabaseContext) -> None:
+    with pytest.raises(RepositoryValidationError, match="Identifier"):
+        repository_for(context, "Artists")._quote_identifier("")
+
+
+# ============================================================
+# Repository through a different dialect
+# ============================================================
+
+
+def to_sqlite(sql: str) -> str:
+    """
+    Rewrite the alternative dialect's SQL into plain SQLite spelling so
+    it can be run. Python's sqlite3 deprecates numbered placeholders
+    when the values are a plain list, so the alternative text is what
+    gets recorded and checked, and only this translated copy executes.
+    Dropping the numbers is valid only if they run 1..n in order, which
+    assert_numbered_correctly() checks separately.
+    """
+
+    sql = re.sub(r"\?\d+", "?", sql)
+
+    return re.sub(r"\[([^\]]+)\]", r'"\1"', sql)
+
+
+class SqlRecorder:
+    """Records every statement the repository sends, with its values."""
+
+    def __init__(self, database: Any, translate: Any = None) -> None:
+        self.statements: list[tuple[str, tuple[Any, ...]]] = []
+        self._database = database
+        self._translate = translate or (lambda sql: sql)
+        # fetchone() and fetchall() both run their SQL through
+        # execute(), so wrapping execute() alone sees every statement
+        # exactly once.
+        self._originals = {"execute": database.execute}
+
+        for name, original in self._originals.items():
+            setattr(database, name, self._wrap(original))
+
+    def _wrap(self, original: Any) -> Any:
+        def recorded(
+            sql: str, parameters: Any = None, *args: Any, **kwargs: Any
+        ) -> Any:
+            self.statements.append((sql, tuple(parameters or ())))
+            return original(self._translate(sql), parameters, *args, **kwargs)
+
+        return recorded
+
+    def restore(self) -> None:
+        for name, original in self._originals.items():
+            setattr(self._database, name, original)
+
+
+def assert_numbered_correctly(statements: list[tuple[str, tuple[Any, ...]]]) -> None:
+    """Every statement uses only ?N placeholders, 1..n, once each, in order."""
+
+    for sql, values in statements:
+        if not values:
+            continue
+
+        numbers = [int(n) for n in re.findall(r"\?(\d+)", sql)]
+        assert "?" not in re.sub(r"\?\d+", "", sql), f"bare '?' in: {sql}"
+        assert numbers == list(range(1, len(values) + 1)), (
+            f"placeholders {numbers} do not match {len(values)} values in: {sql}"
+        )
+
+
+def exercise(repository: Repository, label: str) -> dict[str, Any]:
+    """The same sequence of operations, returning what they produced."""
+
+    results: dict[str, Any] = {}
+    key = repository.insert({"Surname": label, "Name": "Dialect"}, commit=True)
+
+    try:
+        results["get"] = repository.require(key)["Surname"]
+        results["find"] = [
+            r["ArtistID"]
+            for r in repository.find(
+                {"Surname": label, "Name": "Dialect"}, limit=5, offset=0
+            )
+        ] == [key]
+        results["count"] = repository.count({"Surname": label, "Name": "Dialect"})
+        results["update"] = repository.update(key, {"Name": "Changed"}, commit=True)
+        results["after"] = repository.require(key)["Name"]
+        results["page"] = [r["ArtistID"] for r in repository.all(limit=3, offset=2)]
+        results["offset_only"] = len(repository.all(offset=len(repository.all()) - 2))
+    finally:
+        results["delete"] = repository.delete(key, commit=True)
+
+    results["gone"] = repository.get(key) is None
+
+    return results
+
+
+def test_every_statement_is_numbered_and_quoted_by_the_dialect(
+    context: DatabaseContext,
+) -> None:
+    repository = Repository(context, "Artists", dialect=ALTERNATIVE)
+    recorder = SqlRecorder(context.database, translate=to_sqlite)
+
+    try:
+        exercise(repository, "ZzzDialectNumbered")
+    finally:
+        recorder.restore()
+
+    statements = recorder.statements
+    assert any(sql.startswith("INSERT") for sql, _ in statements)
+    assert any(sql.startswith("UPDATE") for sql, _ in statements)
+    assert any(sql.startswith("DELETE") for sql, _ in statements)
+    assert_numbered_correctly(statements)
+
+    # The names came from the dialect, too: never SQLite's double quotes.
+    assert all('"' not in sql for sql, _ in statements)
+    assert any("[Artists]" in sql for sql, _ in statements)
+
+
+def test_update_numbers_the_key_after_the_assigned_values(
+    context: DatabaseContext,
+) -> None:
+    repository = Repository(context, "Artists", dialect=ALTERNATIVE)
+    recorder = SqlRecorder(context.database, translate=to_sqlite)
+
+    try:
+        key = repository.insert({"Surname": "ZzzDialectUpdate"}, commit=True)
+        try:
+            repository.update(
+                key, {"Name": "A", "Surname": "ZzzDialectUpdated"}, commit=True
+            )
+        finally:
+            repository.delete(key, commit=True)
+    finally:
+        recorder.restore()
+
+    update_sql, update_values = next(
+        item for item in recorder.statements if item[0].startswith("UPDATE")
+    )
+    assert len(update_values) == 3  # two assigned values, then the key
+    assert update_values[-1] == key
+    assert re.search(r"WHERE \[ArtistID\] = \?3", update_sql)
+
+
+def test_a_different_dialect_gives_the_same_answers(
+    context: DatabaseContext,
+) -> None:
+    default = exercise(repository_for(context, "Artists"), "ZzzDialectSame")
+
+    recorder = SqlRecorder(context.database, translate=to_sqlite)
+    try:
+        other = exercise(
+            Repository(context, "Artists", dialect=ALTERNATIVE), "ZzzDialectSame"
+        )
+    finally:
+        recorder.restore()
+
+    assert default == other
+    assert default["find"] is True and default["count"] == 1
+    assert_numbered_correctly(recorder.statements)
 
 
 def test_looking_up_one_row_by_key_sends_no_paging_syntax(
     context: DatabaseContext,
 ) -> None:
     artists = repository_for(context, "Artists")
-    sent: list[str] = []
-    real_fetchone = context.database.fetchone
+    recorder = SqlRecorder(context.database)
 
-    def spy(sql: str, *args: Any, **kwargs: Any) -> Any:
-        sent.append(sql)
-        return real_fetchone(sql, *args, **kwargs)
-
-    context.database.fetchone = spy  # type: ignore[method-assign]
     try:
         assert artists.get(1) is not None
     finally:
-        context.database.fetchone = real_fetchone  # type: ignore[method-assign]
+        recorder.restore()
 
-    assert sent and all("LIMIT" not in sql.upper() for sql in sent)
+    assert recorder.statements
+    assert all("LIMIT" not in sql.upper() for sql, _ in recorder.statements)
+
+
+def test_a_dialect_must_implement_every_method() -> None:
+    class Incomplete(SqlDialect):
+        name = "incomplete"
+
+    with pytest.raises(TypeError):
+        Incomplete()  # type: ignore[abstract]

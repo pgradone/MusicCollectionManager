@@ -36,6 +36,7 @@ from typing import Optional
 from typing import Sequence
 
 import config
+from core.dialect import SQLITE, SqlDialect
 
 
 class DatabaseError(Exception):
@@ -58,6 +59,9 @@ class DatabaseManager:
     """
 
     _instance = None
+
+    # The SQL this database speaks; Repository asks for it.
+    dialect: SqlDialect = SQLITE
 
     # --------------------------------------------------
 

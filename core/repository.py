@@ -29,6 +29,7 @@ from typing import Any
 
 from core.context import DatabaseContext
 from core.database import DatabaseError, QueryError
+from core.dialect import SQLITE, SqlDialect
 from core.schema import TableInfo
 
 
@@ -73,10 +74,19 @@ class Repository:
         self,
         context: DatabaseContext,
         table_name: str,
+        dialect: SqlDialect | None = None,
     ) -> None:
         self.context = context
         self.db = context.database
         self.schema = context.schema
+
+        # The SQL spelling comes from the database in use unless a
+        # dialect is given (a test can pass its own).
+        self.dialect: SqlDialect = (
+            dialect
+            if dialect is not None
+            else getattr(self.db, "dialect", SQLITE)
+        )
 
         if not self.schema.loaded:
             self.schema.load()
@@ -136,68 +146,42 @@ class Repository:
     # SQL dialect: paging
     # =====================================================
 
-    @staticmethod
     def _paging_sql(
-        limit: int | None, offset: int | None
+        self,
+        limit: int | None,
+        offset: int | None,
+        first_position: int,
     ) -> tuple[str, list[Any]]:
         """
-        The LIMIT / OFFSET clause, and the one place that spells it.
-
-        SQLite syntax: ``LIMIT n OFFSET m``. SQLite will not accept an
-        OFFSET without a LIMIT, so when only an offset is given an
-        unbounded ``LIMIT -1`` is added. Another database would render
-        this differently (Oracle: ``OFFSET m ROWS FETCH NEXT n ROWS
-        ONLY``), which is why it is kept in a single method.
+        Check limit and offset, then let the dialect write the clause.
         """
 
-        sql = ""
-        parameters: list[Any] = []
+        if limit is not None and limit < 0:
+            raise RepositoryValidationError("limit cannot be negative.")
 
-        if limit is not None:
-            if limit < 0:
-                raise RepositoryValidationError(
-                    "limit cannot be negative."
-                )
+        if offset is not None and offset < 0:
+            raise RepositoryValidationError("offset cannot be negative.")
 
-            sql += " LIMIT ?"
-            parameters.append(limit)
-
-        if offset is not None:
-            if offset < 0:
-                raise RepositoryValidationError(
-                    "offset cannot be negative."
-                )
-
-            if limit is None:
-                sql += " LIMIT -1"
-
-            sql += " OFFSET ?"
-            parameters.append(offset)
-
-        return sql, parameters
+        return self.dialect.paging(limit, offset, first_position)
 
     # =====================================================
     # Identifier handling
     # =====================================================
 
-    @staticmethod
-    def _quote_identifier(identifier: str) -> str:
+    def _quote_identifier(self, identifier: str) -> str:
         """
-        Quote a SQLite identifier.
+        Quote an identifier for this database.
 
-        SQLite identifiers cannot be passed as SQL parameters,
-        so table and column names must be validated and quoted
-        separately from values.
+        Identifiers cannot be passed as SQL parameters, so table and
+        column names must be validated and quoted separately from
+        values. The checking is here; how a name is quoted is the
+        dialect's business.
         """
 
         if not identifier:
-            raise RepositoryValidationError(
-                "SQLite identifier cannot be empty."
-            )
+            raise RepositoryValidationError("Identifier cannot be empty.")
 
-        escaped = identifier.replace('"', '""')
-
-        return f'"{escaped}"'
+        return self.dialect.quote_identifier(identifier)
 
     # -----------------------------------------------------
 
@@ -341,6 +325,7 @@ class Repository:
     def _where_primary_key(
         self,
         key: Any,
+        first_position: int = 1,
     ) -> tuple[str, tuple[Any, ...]]:
         """
         Build a WHERE clause for a primary key.
@@ -366,7 +351,7 @@ class Repository:
                 )
             else:
                 clauses.append(
-                    f"{quoted} = ?"
+                    f"{quoted} = {self.dialect.placeholder(first_position + len(parameters))}"
                 )
                 parameters.append(value)
 
@@ -436,7 +421,7 @@ class Repository:
             )
             sql += f" {direction}"
 
-        paging_sql, paging_parameters = self._paging_sql(limit, offset)
+        paging_sql, paging_parameters = self._paging_sql(limit, offset, len(parameters) + 1)
         sql += paging_sql
         parameters.extend(paging_parameters)
 
@@ -497,7 +482,7 @@ class Repository:
                 )
             else:
                 clauses.append(
-                    f"{quoted} = ?"
+                    f"{quoted} = {self.dialect.placeholder(len(parameters) + 1)}"
                 )
                 parameters.append(value)
 
@@ -523,7 +508,7 @@ class Repository:
             )
             sql += f" {direction}"
 
-        paging_sql, paging_parameters = self._paging_sql(limit, offset)
+        paging_sql, paging_parameters = self._paging_sql(limit, offset, len(parameters) + 1)
         sql += paging_sql
         parameters.extend(paging_parameters)
 
@@ -623,7 +608,7 @@ class Repository:
                 )
             else:
                 clauses.append(
-                    f"{quoted} = ?"
+                    f"{quoted} = {self.dialect.placeholder(len(parameters) + 1)}"
                 )
                 parameters.append(value)
 
@@ -692,7 +677,8 @@ class Repository:
         )
 
         placeholders = ", ".join(
-            "?" for _ in parameters
+            self.dialect.placeholder(position)
+            for position in range(1, len(parameters) + 1)
         )
 
         sql = (
@@ -766,13 +752,16 @@ class Repository:
             )
 
             assignments.append(
-                f"{self._quote_identifier(actual_name)} = ?"
+                f"{self._quote_identifier(actual_name)} = "
+                f"{self.dialect.placeholder(len(parameters) + 1)}"
             )
 
             parameters.append(value)
 
         where_sql, key_parameters = (
-            self._where_primary_key(key_values)
+            self._where_primary_key(
+                key_values, first_position=len(parameters) + 1
+            )
         )
 
         parameters.extend(key_parameters)
