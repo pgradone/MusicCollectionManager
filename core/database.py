@@ -536,15 +536,14 @@ class DatabaseManager:
     # Maintenance
     # --------------------------------------------------
 
-    def vacuum(self) -> None:
-
-        self.logger.info("VACUUM")
-
-        self.execute("VACUUM")
-
-    # --------------------------------------------------
-
     def integrity_check(self) -> Any:
+        """
+        Ask SQLite whether the database file is sound (PRAGMA
+        integrity_check). Returns "ok" when it is. SQLite-specific:
+        another database would need its own check. The repository
+        tests use it to confirm a database is still healthy after
+        their operations.
+        """
 
         row = self.fetchone(
             "PRAGMA integrity_check"
@@ -555,69 +554,11 @@ class DatabaseManager:
         return row[0]
 
     # --------------------------------------------------
-
-    def analyze(self) -> None:
-
-        self.logger.info("ANALYZE")
-
-        self.execute("ANALYZE")
-
-    # --------------------------------------------------
     # Database information
-    # --------------------------------------------------
-
-    @property
-    def sqlite_version(self) -> str:
-
-        row = self.fetchone(
-            "SELECT sqlite_version() AS version"
-        )
-
-        assert row is not None
-
-        return row["version"]
-
-    # --------------------------------------------------
-
-    @property
-    def database_size(self) -> int:
-
-        return self.database.stat().st_size
-
-    # --------------------------------------------------
-
-    @property
-    def database_name(self) -> str:
-
-        return self.database.name
-
     # --------------------------------------------------
 
     @property
     def database_path(self) -> str:
 
         return str(self.database)
-
-    # --------------------------------------------------
-
-    def info(self) -> dict[str, Any]:
-        """
-        Returns general information about the database.
-        """
-
-        return {
-
-            "database": self.database_name,
-
-            "path": self.database_path,
-
-            "sqlite_version": self.sqlite_version,
-
-            "size": self.database_size,
-
-            "tables": len(self.tables()),
-
-            "connected": self.connected
-
-        }
  
