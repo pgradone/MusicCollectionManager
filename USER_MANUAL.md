@@ -83,6 +83,19 @@ The window has five tabs along the top. **Ctrl+1** to **Ctrl+5** jump between th
 
 Messages about what the application just did, such as "Record saved.", appear above the table in Browse. Reports, Search and Discogs show theirs in a line just above their list.
 
+### Remembering where you left off
+The application remembers the size and position of its window, whether it was maximised, and which table you were looking at, and opens the same way next time. If the saved position would be off the screens connected now (for example a second monitor that is unplugged), the position is ignored and the window opens in view.
+
+These choices are kept in a file called `settings.json` next to the program. Deleting it returns everything to the defaults. If it is ever damaged, the application ignores it, carries on with the defaults, and keeps the damaged file as `settings.json.bad`.
+
+### Themes
+**View, then Theme** offers three looks:
+
+- **System default**: the application's own look, as before.
+- **Light** and **Dark**: a modern flat look in light or dark colours.
+
+The change takes effect at once and is remembered. Light and Dark need the `qt-material` package (it is in `requirements.txt`). If it is missing, a message says so and the system default look is used; your choice is kept for when the package is installed.
+
 ## 8. Browsing and Editing
 
 This is the **Browse** tab.

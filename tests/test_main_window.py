@@ -32,14 +32,15 @@ import pytest
 from openpyxl import load_workbook
 from PIL import Image
 from pypdf import PdfReader
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QDropEvent, QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QAction, QCloseEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QLineEdit,
     QListWidget,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -47,6 +48,7 @@ from PySide6.QtWidgets import (
 
 import config
 from core.relationship_operations import link, list_related, unlink
+from core.settings import Settings
 from core.relationships import JUNCTION, discover_relationships
 from main import REPORT_DEFINITIONS, SOFT_FOREIGN_KEYS, MainWindow
 from services.artwork_service import ArtworkService
@@ -55,6 +57,7 @@ from services.program_service import ProgramService
 from services.record_service import RecordService
 from services.report_service import ReportService
 from services.song_service import SongService
+from theme import ThemeError, apply_theme, current_theme
 from core.repository import repository_for
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -100,6 +103,34 @@ def isolated_artwork_folder(
     folder = tmp_path_factory.mktemp("artwork")
     monkeypatch.setattr(config, "ARTWORK_FOLDER", folder)
     return folder
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Path]:
+    """
+    Keep every test away from the real settings.json (window size,
+    last table, theme), and put the application back to the system
+    look afterwards so a theme chosen in one test never leaks into the
+    next one.
+    """
+
+    path = tmp_path_factory.mktemp("settings") / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+
+    yield path
+
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        apply_theme(app, "system")
+
+        # Windows made by a test would otherwise stay alive for the rest
+        # of the run, and applying a stylesheet restyles every live
+        # widget - which made the theme tests crawl. Free them now.
+        for widget in QApplication.topLevelWidgets():
+            widget.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture()
@@ -2628,3 +2659,277 @@ def test_ctrl_z_while_typing_is_left_to_the_text_box(
         crud_window.hide()
         crud_window.undo_button.click()  # put it back so cleanup is uniform
         artists.delete(artist_id, commit=True)
+
+
+# ============================================================
+# Remembered window and theme (Milestone 9A (2/N))
+# ============================================================
+#
+# settings.json is redirected for every test here (isolated_settings),
+# and the system look is restored afterwards, so nothing leaks.
+
+
+def _window_with_settings(**values: Any) -> MainWindow:
+    Settings().update(values)
+    return MainWindow()
+
+
+def test_a_first_run_opens_at_the_default_size_and_table(
+    qapp: QApplication,
+) -> None:
+    window = MainWindow()
+
+    assert (window.width(), window.height()) == (
+        config.WINDOW_WIDTH,
+        config.WINDOW_HEIGHT,
+    )
+    assert window.current_table == "Artists"
+    assert not window.isMaximized()
+
+
+def test_a_saved_size_is_restored(qapp: QApplication) -> None:
+    window = _window_with_settings(window_width=1111, window_height=777)
+
+    assert (window.width(), window.height()) == (1111, 777)
+
+
+def test_a_saved_position_on_screen_is_restored(qapp: QApplication) -> None:
+    window = _window_with_settings(window_x=20, window_y=30)
+
+    assert (window.x(), window.y()) == (20, 30)
+
+
+def test_a_position_outside_every_screen_is_ignored(
+    qapp: QApplication,
+) -> None:
+    # e.g. saved on a second monitor that is no longer connected
+    window = _window_with_settings(window_x=15000, window_y=15000)
+
+    assert (window.x(), window.y()) != (15000, 15000)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("window_width", "wide"),
+        ("window_width", True),
+        ("window_width", 50),
+        ("window_width", 1600.5),
+        ("window_width", None),
+        ("window_height", -4),
+        ("window_height", 99999),
+    ],
+)
+def test_unusable_saved_sizes_are_ignored(
+    qapp: QApplication, key: str, value: Any
+) -> None:
+    window = _window_with_settings(**{key: value})
+
+    assert (window.width(), window.height()) == (
+        config.WINDOW_WIDTH,
+        config.WINDOW_HEIGHT,
+    )
+
+
+def test_a_saved_maximised_state_is_restored(qapp: QApplication) -> None:
+    assert _window_with_settings(maximized=True).isMaximized()
+
+
+def test_only_a_real_true_counts_as_maximised(qapp: QApplication) -> None:
+    assert not _window_with_settings(maximized="yes").isMaximized()
+
+
+def test_the_last_table_is_opened_again(qapp: QApplication) -> None:
+    window = _window_with_settings(last_table="Songs")
+
+    assert window.current_table == "Songs"
+    # the combo box shows what is loaded, not just the first entry
+    assert window.table_combo.currentText() == "Songs"
+    assert window.table_widget.rowCount() > 0
+
+
+@pytest.mark.parametrize("table", ["Nonsense", "Discogs", 7, None])
+def test_an_unknown_last_table_is_ignored(
+    qapp: QApplication, table: Any
+) -> None:
+    window = _window_with_settings(last_table=table)
+
+    assert window.current_table == "Artists"
+
+
+def test_the_state_is_saved(window: MainWindow) -> None:
+    window.resize(900, 650)
+    window.move(40, 50)
+    _select_table_via_combo(window, "Records")
+
+    window._save_window_state()
+
+    saved = Settings()
+    assert saved.get("window_width") == 900
+    assert saved.get("window_height") == 650
+    assert (saved.get("window_x"), saved.get("window_y")) == (40, 50)
+    assert saved.get("maximized") is False
+    assert saved.get("last_table") == "Records"
+
+
+def test_closing_the_window_saves_its_state(window: MainWindow) -> None:
+    window.resize(950, 640)
+    _select_table_via_combo(window, "Styles")
+
+    # closeEvent also disconnects the shared database, which other
+    # tests still need.
+    with patch.object(window.db, "connected", False):
+        window.closeEvent(QCloseEvent())
+
+    saved = Settings()
+    assert saved.get("window_width") == 950
+    assert saved.get("last_table") == "Styles"
+
+
+def test_what_was_saved_comes_back_next_time(qapp: QApplication) -> None:
+    first = MainWindow()
+    first.resize(1000, 700)
+    _select_table_via_combo(first, "Songs")
+    first._save_window_state()
+
+    second = MainWindow()
+
+    assert (second.width(), second.height()) == (1000, 700)
+    assert second.current_table == "Songs"
+
+
+# ---------------------------------------------------------------
+# Theme
+# ---------------------------------------------------------------
+
+
+def _theme_menu_actions(window: MainWindow) -> list[QAction]:
+    view_menu = window.menuBar().actions()[0].menu()
+    assert isinstance(view_menu, QMenu)
+    theme_menu = view_menu.actions()[0].menu()
+    assert isinstance(theme_menu, QMenu)
+    return theme_menu.actions()
+
+
+def test_the_view_menu_offers_the_three_looks(window: MainWindow) -> None:
+    actions = _theme_menu_actions(window)
+
+    assert [a.text() for a in actions] == ["System default", "Light", "Dark"]
+    assert all(a.isCheckable() for a in actions)
+    assert [a.isChecked() for a in actions] == [True, False, False]
+
+
+def test_the_system_look_is_the_default(qapp: QApplication) -> None:
+    MainWindow()
+
+    assert current_theme() == "system"
+    assert qapp.styleSheet() == ""
+
+
+def test_a_saved_theme_is_applied_at_startup(qapp: QApplication) -> None:
+    window = _window_with_settings(theme="dark")
+
+    assert current_theme() == "dark"
+    assert qapp.styleSheet() != ""
+    assert window._theme_actions["dark"].isChecked()
+
+
+def test_choosing_a_theme_applies_and_remembers_it(
+    window: MainWindow, qapp: QApplication
+) -> None:
+    window._theme_actions["dark"].trigger()
+    assert current_theme() == "dark"
+    assert qapp.styleSheet() != ""
+    assert Settings().get("theme") == "dark"
+
+    window._theme_actions["light"].trigger()
+    assert current_theme() == "light"
+    assert Settings().get("theme") == "light"
+
+    window._theme_actions["system"].trigger()
+    assert current_theme() == "system"
+    assert qapp.styleSheet() == ""
+    assert Settings().get("theme") == "system"
+
+
+def test_an_unknown_saved_theme_means_the_system_look(
+    qapp: QApplication,
+) -> None:
+    window = _window_with_settings(theme="purple")
+
+    assert current_theme() == "system"
+    assert window._theme_actions["system"].isChecked()
+
+
+def test_a_theme_that_fails_is_reported_and_not_saved(
+    window: MainWindow,
+) -> None:
+    with patch("main.apply_theme", side_effect=ThemeError("boom")):
+        window._theme_actions["dark"].trigger()
+
+    assert "Theme not applied: boom." in window.message_label.text()
+    assert Settings().get("theme") == "system"
+    assert window._theme_actions["system"].isChecked()
+
+
+def test_a_theme_that_fails_at_startup_keeps_the_saved_choice(
+    qapp: QApplication,
+) -> None:
+    Settings().set("theme", "dark")
+
+    with patch("main.apply_theme", side_effect=ThemeError("not installed")):
+        window = MainWindow()
+
+    # The window still opens, in the system look, and the choice is kept
+    # for when the problem is fixed.
+    assert window._theme_actions["system"].isChecked()
+    assert Settings().get("theme") == "dark"
+
+
+def test_the_window_does_not_creep_across_save_and_restore(
+    qapp: QApplication,
+) -> None:
+    """
+    move() positions the window's frame (title bar and borders
+    included) but geometry() is the area inside it. Saving one and
+    restoring with the other shifts the window by the frame's width
+    every time the application is opened.
+    """
+
+    window = MainWindow()
+    window.show()
+    window.move(30, 40)
+    QApplication.processEvents()
+
+    for _ in range(3):
+        window._save_window_state()
+        window.hide()
+        window = MainWindow()
+        window.show()
+        QApplication.processEvents()
+
+    frame = window.frameGeometry()
+    assert (frame.x(), frame.y()) == (30, 40)
+
+
+def test_a_maximised_window_remembers_where_and_how_big_it_returns_to(
+    qapp: QApplication,
+) -> None:
+    window = MainWindow()
+    window.resize(900, 650)
+    window.show()
+    window.move(40, 50)
+    QApplication.processEvents()
+
+    window.showMaximized()
+    QApplication.processEvents()
+    assert window.isMaximized()
+
+    window._save_window_state()
+    window.hide()
+
+    saved = Settings()
+    assert saved.get("maximized") is True
+    # the size and position it will have when restored, not the full screen
+    assert (saved.get("window_width"), saved.get("window_height")) == (900, 650)
+    assert (saved.get("window_x"), saved.get("window_y")) == (40, 50)

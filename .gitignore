@@ -32,3 +32,6 @@ Thumbs.db
 backups/
 logs/
 artwork/
+
+settings.json
+settings.json.bad

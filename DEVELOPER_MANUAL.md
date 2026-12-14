@@ -181,7 +181,7 @@ The entity services validate input and raise service-specific errors (`ServiceEr
 
 `ProgramService` owns the schedule, because `Schedule` does not fit the generic relationship model: its primary key includes `Position`, it carries copied BPM and year values, and `SongID` is only a soft foreign key. `move_selected()` moves any set of lines (adjacent or not) by one place, computed from one snapshot of the schedule and written in a single transaction.
 
-Utilities that need no `DatabaseContext` live in `core/`: `export.py` (file writers), `backup.py`, `logger.py` and `settings.py`. `settings.py` is built and tested but not used by the application yet.
+Utilities that need no `DatabaseContext` live in `core/`: `export.py` (file writers), `backup.py`, `logger.py` and `settings.py`. `settings.py` stores the window state and the theme (see Settings, Window State and Themes).
 
 ## 12. Reporting, Search and Discogs
 
@@ -280,7 +280,35 @@ Backups are named by date, and `todays_backup()` reads the date from the name ra
 
 Configuration lives in `config.py`: `AUTO_BACKUP`, `MAX_BACKUPS`, `BACKUP_FOLDER`, `LOG_FOLDER`, `LOG_LEVEL`, `EXPORT_FOLDER`, `DATABASE_FILE`.
 
-## 17. UI Layer
+## 17. Settings, Window State and Themes
+
+### `core/settings.py`
+`Settings` reads and writes `config.SETTINGS_FILE` (`settings.json`). Keys: `theme`, `window_width`, `window_height`, `window_x`, `window_y`, `maximized`, `last_table`. `get()`, `set()` (writes at once) and `update()` (several values, one write).
+
+Settings must never stop the application starting or closing, so:
+- a file that cannot be read, or is not a JSON object, is renamed to `settings.json.bad` (kept, not destroyed) and the defaults are used;
+- a file that cannot be written is logged and ignored; the values still work for the session;
+- a file that loads is trusted as it is, without merging in defaults, so every consumer must validate what it reads.
+
+### Window state (`MainWindow`)
+- `_restore_window_geometry()` runs right after the default `resize()`. `_saved_int()` accepts only real in-range integers (a `bool` is not one), so a hand-edited or damaged value is ignored rather than crashing or producing a tiny window. `_is_reachable()` rejects a saved position that is not on any connected screen. `maximized` counts only when it is exactly `True`.
+- `_restore_last_table()` runs **after** the first `refresh_database()` and selects the table through the combo box. Setting `current_table` alone would load the table but leave the combo box on the first entry (see the combo-box note under Testing).
+- `_save_window_state()` runs first in `closeEvent`. It stores the **frame** position (`frameGeometry().topLeft()`), because `move()` takes the frame's corner, and the inner size. Saving `geometry()` instead drifts the window by the frame's width at every start. For a maximised window it works back to where the frame will be after restoring (`normalGeometry()` minus the frame offset). A test opens and closes the window three times to guard against drift.
+
+### Themes (`theme.py`)
+`THEMES` maps `system`, `light` and `dark` to qt-material theme files (`None` means "leave the look alone"). `apply_theme(app, name)`:
+- qt-material sets the application style to Fusion **and** installs a stylesheet, so returning to `system` clears the stylesheet *and* restores the original style, remembered before the first change;
+- an unknown name means `system`; a missing package or any failure raises `ThemeError` after restoring the system look, because a cosmetic problem must not stop the application;
+- `DENSITY_SCALE = "-2"` keeps lists such as a Schedule tall enough to use; the library's default spacing is generous.
+
+`MainWindow._build_menu()` builds **View > Theme** (a checkable, exclusive action group) and applies the saved theme without rewriting it. `_set_theme()` applies a choice and saves it; if applying fails it reports the problem, shows the system look, and does **not** overwrite the saved choice, so the theme returns once the package is installed. After every change the columns of all tables are re-measured, since type and spacing changed.
+
+### Testing notes
+- `tests/test_main_window.py` has an autouse fixture, `isolated_settings`, that points `config.SETTINGS_FILE` at a throwaway file so tests never touch the real one.
+- Its teardown also puts the system look back **and deletes the windows the test created**. Applying a stylesheet restyles every live widget, so leftover windows made the theme tests take over a minute.
+- Do not call `MainWindow.closeEvent` in a test without patching `window.db.connected` to `False`; it disconnects the shared database.
+
+## 18. UI Layer
 
 The preferred dependency direction is:
 
@@ -314,7 +342,7 @@ The tabs under the record form come from `discover_relationships()`, not from ha
 ### Keyboard shortcuts
 `_install_shortcuts()` creates the `QShortcut` objects, keeps them in `self._shortcuts` keyed by their key text, and sets tooltips. Handlers do not duplicate behavior: they click the same button the mouse would (`save_button`, `new_button`, each tab's export button, and the Move Up / Move Down buttons of the open related tab). `Delete` is bound to the record list only (`Qt.ShortcutContext.WidgetShortcut` with `table_widget` as parent); a window-wide Delete would fire while erasing text in a box. `delete_record()` itself asks for confirmation, so the button and the key behave identically. `Ctrl+Z` is bound the same way (record list only) and presses `undo_button`.
 
-## 18. Why the Layers Matter
+## 19. Why the Layers Matter
 
 | Layer | Responsibility |
 |---|---|
@@ -329,7 +357,7 @@ The tabs under the record form come from `discover_relationships()`, not from ha
 
 This separation allows one layer to evolve without rewriting the entire application.
 
-## 19. Transaction Semantics
+## 20. Transaction Semantics
 
 Transaction control remains with `DatabaseManager`.
 
@@ -347,7 +375,7 @@ DatabaseManager:
 
 The transaction tests cover insert/update/delete with both commit and rollback behavior.
 
-## 20. Portability to Other Databases
+## 21. Portability to Other Databases
 
 The application is meant to be reusable on other databases (Access, Oracle) and for other collections. This section records where SQLite is actually used, what another database would have to replace, and which assumptions about the data and schema the code makes. It was written from the code, and the points marked *checked* are enforced by tests.
 
@@ -382,7 +410,7 @@ Of everything `DatabaseManager` offers, the layers above it call only these: `co
 ### What is not about the database
 The services and the window are about *music*: table names, `MAIN_TABLES`, `SOFT_FOREIGN_KEYS`, `REPORT_DEFINITIONS`, the Discogs tab. A different collection (for example videos) would replace `services/` and those lists and keep `core/`. That follows the design choice of a generic engine with domain services on top.
 
-## 21. Foreign Keys and Integrity
+## 22. Foreign Keys and Integrity
 
 SQLite foreign-key enforcement is part of the tested architecture.
 
@@ -392,7 +420,7 @@ Database integrity checks are also part of the test coverage.
 
 All foreign keys are `NO ACTION`: nothing cascades, and a row that other rows depend on cannot be deleted. Undo delete relies on this, and `tests/test_schema_assumptions.py` checks it (see Portability to Other Databases).
 
-## 22. Testing
+## 23. Testing
 
 The normal verification command is:
 
@@ -417,7 +445,7 @@ Tests cover the repository, CRUD, validation, composite keys, transactions, fore
 - **Qt items.** Read what you need from a `QTableWidgetItem` before triggering anything that rebuilds the table; the item is deleted by the rebuild.
 - Running the tests changes `Musi.db` and `Musi_crud_test.db` slightly. Restore them with `git checkout -- Musi.db tests/Musi_crud_test.db` before committing, and add files to git by name.
 
-## 23. Development Workflow
+## 24. Development Workflow
 
 A safe development cycle is:
 
@@ -433,7 +461,7 @@ A safe development cycle is:
 
 Keeping commits aligned with completed, passing milestones makes regressions easier to identify.
 
-## 24. Rules for Future Development
+## 25. Rules for Future Development
 
 ### Do not bypass `DatabaseManager`
 Do not introduce independent `sqlite3.connect(...)` calls in application code.
@@ -450,7 +478,7 @@ Use schema and relationship metadata rather than scattering table structure thro
 ### Keep UI database-agnostic
 The UI should ask services to perform application operations rather than constructing SQL.
 
-## 25. State of `main.py`
+## 26. State of `main.py`
 
 The goal set out earlier has been reached: `main.py` contains no SQL. Every table load, save and delete goes through `Repository`; related records go through `core.relationships` and `core.relationship_operations`; behavior with rules (schedules, Discogs, reports, search, import) goes through a service. What `main.py` still asks of `DatabaseManager` is schema metadata only (`columns()`, `primary_key()`).
 
@@ -472,11 +500,10 @@ Services ── Repository / Relationship Operations
 
 Known loose ends:
 
-- `main.py` is large (about 2,600 lines). The five tabs are natural candidates for separate modules.
-- `core/settings.py` exists and is tested but nothing uses it yet.
+- `main.py` is large (about 3,000 lines). The five tabs are natural candidates for separate modules.
 - Not every Qt dialog path is covered by tests.
 
-## 26. Adding a New Entity
+## 27. Adding a New Entity
 
 Preferred sequence:
 
@@ -490,7 +517,7 @@ Preferred sequence:
 8. Run `pytest -q`.
 9. Wire the UI only after the infrastructure tests pass.
 
-## 27. Database Architecture at a Glance
+## 28. Database Architecture at a Glance
 
 ```text
                          APPLICATION
@@ -528,7 +555,7 @@ Preferred sequence:
                  SQLite
 ```
 
-## 28. Final Architectural Principle
+## 29. Final Architectural Principle
 
 > **Application behavior belongs above the database infrastructure; database mechanics belong below it.**
 

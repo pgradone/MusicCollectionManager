@@ -8,11 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
 
-from PySide6.QtCore import QDate, QEvent, QMimeData, QObject, Qt, Signal
+from PySide6.QtCore import QDate, QEvent, QMimeData, QObject, QRect, Qt, Signal
 from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
     QCloseEvent,
     QDragEnterEvent,
     QDropEvent,
+    QGuiApplication,
     QKeySequence,
     QPixmap,
     QShortcut,
@@ -52,6 +55,7 @@ from core.context import DatabaseContext
 from core.database import ConnectionError, DatabaseError, DatabaseManager, QueryError
 from core.export import export_to_csv, export_to_excel, export_to_pdf
 from core.logger import initialise_logger
+from core.settings import Settings
 from core.relationship_operations import RelationshipError, link, list_related, reorder, unlink
 from core.relationships import DIRECT, JUNCTION, Relationship, SoftForeignKey, discover_relationships
 from core.repository import RecordNotFoundError, repository_for
@@ -63,6 +67,7 @@ from services.program_service import ProgramService, ProgramValidationError
 from services.report_service import ReportService
 from services.search_service import SearchResult, SearchService
 from services.song_service import SongService
+from theme import THEME_LABELS, ThemeError, apply_theme, current_theme, normalise_theme
 
 
 logger = logging.getLogger(__name__)
@@ -287,6 +292,7 @@ class MainWindow(QMainWindow):
         self.db = DatabaseManager()
         self.context = DatabaseContext(self.db)
         self._deletions = DeleteUndo(self.context)
+        self.settings = Settings()
         # Set by _move_selected_schedule_rows() right before a reload,
         # so _build_schedule_subform() can restore the same selection
         # (at its new positions) once the table is rebuilt - without
@@ -305,6 +311,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"{config.APP_NAME} v{config.APP_VERSION}")
         self.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
+        self._restore_window_geometry()
 
         self.status_label = QLabel("Initializing...")
         self.status_label.setWordWrap(True)
@@ -432,8 +439,10 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(self.main_tabs)
         self._install_shortcuts()
+        self._build_menu()
 
         self.refresh_database()
+        self._restore_last_table()
 
     def refresh_database(self) -> None:
         info = collect_database_info(self.db)
@@ -1465,6 +1474,149 @@ class MainWindow(QMainWindow):
         self._discogs_status.setText(
             f"Linked release {release_id} to record {record_text}."
         )
+
+    # ========================================================
+    # Window state and theme (remembered in the settings)
+    # ========================================================
+
+    @staticmethod
+    def _saved_int(value: Any, low: int, high: int) -> int | None:
+        """The value if it is a whole number in range, else None.
+        (True and False are not whole numbers here.)"""
+
+        if type(value) is int and low <= value <= high:
+            return value
+
+        return None
+
+    @staticmethod
+    def _is_reachable(rect: QRect) -> bool:
+        """
+        Whether a window at `rect` could be seen and grabbed on one of
+        the screens now connected. A saved position from a monitor that
+        is no longer there must not open the window out of sight.
+        """
+
+        for screen in QGuiApplication.screens():
+            available = screen.availableGeometry()
+            visible = rect.intersected(available)
+
+            if (
+                visible.width() >= 100
+                and visible.height() >= 100
+                and available.top() <= rect.top() <= available.bottom() - 100
+            ):
+                return True
+
+        return False
+
+    def _restore_window_geometry(self) -> None:
+        width = self._saved_int(self.settings.get("window_width"), 600, 10000)
+        height = self._saved_int(self.settings.get("window_height"), 400, 10000)
+
+        if width is not None and height is not None:
+            self.resize(width, height)
+
+        x = self._saved_int(self.settings.get("window_x"), -10000, 20000)
+        y = self._saved_int(self.settings.get("window_y"), -10000, 20000)
+
+        if (
+            x is not None
+            and y is not None
+            and self._is_reachable(QRect(x, y, self.width(), self.height()))
+        ):
+            self.move(x, y)
+
+        if self.settings.get("maximized") is True:
+            self.setWindowState(
+                self.windowState() | Qt.WindowState.WindowMaximized
+            )
+
+    def _restore_last_table(self) -> None:
+        """Show the table that was open last time. Done through the combo
+        box itself, so the box and the table shown stay in step."""
+
+        table = self.settings.get("last_table")
+
+        if not isinstance(table, str) or table not in MAIN_TABLES:
+            return
+
+        index = self.table_combo.findText(table)
+
+        if index >= 0 and index != self.table_combo.currentIndex():
+            self.table_combo.setCurrentIndex(index)
+
+    def _save_window_state(self) -> None:
+        # The position saved is the FRAME's (title bar and borders
+        # included), because that is what move() takes when it is
+        # restored. geometry() is the area inside the frame; using it
+        # would shift the window by the frame's width at every start.
+        if self.isMaximized():
+            # A maximised window remembers where and how big it will be
+            # when it is restored: normalGeometry() is the inner area, so
+            # step back out by the frame's offset.
+            normal = self.normalGeometry()
+            frame_offset = self.geometry().topLeft() - self.frameGeometry().topLeft()
+            position = normal.topLeft() - frame_offset
+            size = normal.size()
+        else:
+            position = self.frameGeometry().topLeft()
+            size = self.size()
+
+        self.settings.update(
+            {
+                "window_width": size.width(),
+                "window_height": size.height(),
+                "window_x": position.x(),
+                "window_y": position.y(),
+                "maximized": self.isMaximized(),
+                "last_table": self.current_table or None,
+            }
+        )
+
+    def _build_menu(self) -> None:
+        theme_menu = self.menuBar().addMenu("&View").addMenu("&Theme")
+        group = QActionGroup(self)
+        group.setExclusive(True)
+
+        self._theme_actions: dict[str, QAction] = {}
+
+        for name, label in THEME_LABELS.items():
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda _checked=False, n=name: self._set_theme(n)
+            )
+            group.addAction(action)
+            theme_menu.addAction(action)
+            self._theme_actions[name] = action
+
+        # At startup: apply what was saved, without rewriting it.
+        self._set_theme(self.settings.get("theme"), save=False)
+
+    def _set_theme(self, name: Any, *, save: bool = True) -> None:
+        wanted = normalise_theme(name)
+        app = QApplication.instance()
+
+        if isinstance(app, QApplication):
+            try:
+                apply_theme(app, wanted)
+            except ThemeError as exc:
+                self.message_label.setText(f"Theme not applied: {exc}.")
+                # The look is back to the system default. Keep what was
+                # saved, so the theme returns once the problem is fixed.
+                wanted = current_theme()
+                save = False
+
+        self._theme_actions[wanted].setChecked(True)
+
+        # Column widths were measured under the old look; a new look
+        # changes the type and spacing, so measure them again.
+        for table in self.findChildren(QTableWidget):
+            table.resizeColumnsToContents()
+
+        if save:
+            self.settings.set("theme", wanted)
 
     # ========================================================
     # Cover (artwork) of the selected record
@@ -2831,6 +2983,8 @@ class MainWindow(QMainWindow):
             self.table_widget.setRowHidden(row_index, not row_matches if search_text else False)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        self._save_window_state()
+
         if self.db.connected:
             self.db.disconnect()
         super().closeEvent(event)
