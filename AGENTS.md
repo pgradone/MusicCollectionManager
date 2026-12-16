@@ -10,11 +10,11 @@ Quick environment & run
 - Tests: `pytest -q` (tests live under `tests/`).
 
 Key locations
-- `main.py`: application entrypoint.
+- `main.py`: application entrypoint and `MainWindow`, which is composed from the mixins in `ui/`.
 - `core/`: business logic, DB access, settings, backup utilities.
 - `models/`: data models for songs, artists, records, programs.
 - `services/`: service-layer operations used by the UI.
-- `ui/`: PySide6 UI pages and windows.
+- `ui/`: the window's behaviour, one mixin per area (browse, related records, schedule, dashboard, reports, search, Discogs, cover, shortcuts, window state, export); `ui/base.py` declares what the mixins share. See DEVELOPER_MANUAL.md, "Code Layout".
 - `tests/`: unit tests; run with `pytest`.
 
 What agents should do first

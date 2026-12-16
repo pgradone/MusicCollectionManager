@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication
 
 logger = logging.getLogger(__name__)
@@ -122,5 +123,16 @@ def _restore_system_look(app: QApplication) -> None:
 
         if _original_style:
             app.setStyle(_original_style)
+
+        # qt-material also changes a colour in the application palette;
+        # an empty palette puts back the style's and the system's own.
+        app.setPalette(QPalette())
+
+        # Clearing the stylesheet does not give widgets their palette
+        # back: every label, field, header and scroll bar kept the
+        # theme's text colour (a pale blue). The application sets no
+        # palette of its own, so an empty one is the right state.
+        for widget in app.allWidgets():
+            widget.setPalette(QPalette())
 
     _current = DEFAULT_THEME

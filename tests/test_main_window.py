@@ -33,7 +33,14 @@ from openpyxl import load_workbook
 from PIL import Image
 from pypdf import PdfReader
 from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDropEvent,
+    QKeySequence,
+    QPalette,
+    QShortcut,
+)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -805,7 +812,7 @@ def test_delete_record_removes_row(crud_window: MainWindow) -> None:
     crud_window.table_widget.selectRow(row_idx)
 
     with patch(
-        "main.QMessageBox.question",
+        "PySide6.QtWidgets.QMessageBox.question",
         return_value=QMessageBox.StandardButton.Yes,
     ):
         crud_window.delete_record()
@@ -1209,7 +1216,7 @@ def test_browse_export_writes_all_loaded_rows(
     export_path = tmp_path / "styles.csv"
 
     with patch(
-        "main.QFileDialog.getSaveFileName",
+        "PySide6.QtWidgets.QFileDialog.getSaveFileName",
         return_value=(str(export_path), ""),
     ):
         window._export_table_widget(window.table_widget, "styles.csv", "Styles")
@@ -1245,7 +1252,7 @@ def test_browse_export_respects_active_filter(
 
     export_path = tmp_path / "filtered.csv"
     with patch(
-        "main.QFileDialog.getSaveFileName",
+        "PySide6.QtWidgets.QFileDialog.getSaveFileName",
         return_value=(str(export_path), ""),
     ):
         window._export_table_widget(window.table_widget, "styles.csv", "Styles")
@@ -1272,7 +1279,7 @@ def test_reports_export_to_excel(
 
         export_path = tmp_path / "report.xlsx"
         with patch(
-            "main.QFileDialog.getSaveFileName",
+            "PySide6.QtWidgets.QFileDialog.getSaveFileName",
             return_value=(str(export_path), ""),
         ):
             crud_window._export_table_widget(
@@ -1305,7 +1312,7 @@ def test_search_export_to_pdf(
 
         export_path = tmp_path / "search.pdf"
         with patch(
-            "main.QFileDialog.getSaveFileName",
+            "PySide6.QtWidgets.QFileDialog.getSaveFileName",
             return_value=(str(export_path), ""),
         ):
             crud_window._export_table_widget(
@@ -1327,7 +1334,7 @@ def test_export_shows_message_when_nothing_to_export(
     window._run_global_search()
     assert window._search_table.rowCount() == 0
 
-    with patch("main.QMessageBox.information") as mock_information:
+    with patch("PySide6.QtWidgets.QMessageBox.information") as mock_information:
         window._export_table_widget(window._search_table, "x.csv", "X")
         mock_information.assert_called_once()
 
@@ -1338,7 +1345,7 @@ def test_export_cancelled_dialog_does_nothing(
     window.load_table_data("Styles")
 
     with patch(
-        "main.QFileDialog.getSaveFileName", return_value=("", "")
+        "PySide6.QtWidgets.QFileDialog.getSaveFileName", return_value=("", "")
     ):
         # Should return cleanly without attempting to write anything.
         window._export_table_widget(window.table_widget, "styles.csv", "Styles")
@@ -1353,10 +1360,10 @@ def test_export_unsupported_extension_warns_and_writes_nothing(
     export_path = tmp_path / "styles.txt"
 
     with patch(
-        "main.QFileDialog.getSaveFileName",
+        "PySide6.QtWidgets.QFileDialog.getSaveFileName",
         return_value=(str(export_path), ""),
     ):
-        with patch("main.QMessageBox.warning") as mock_warning:
+        with patch("PySide6.QtWidgets.QMessageBox.warning") as mock_warning:
             window._export_table_widget(
                 window.table_widget, "styles.csv", "Styles"
             )
@@ -1608,7 +1615,7 @@ def test_discogs_export_writes_the_visible_releases(
     export_path = tmp_path / "discogs.csv"
 
     with patch(
-        "main.QFileDialog.getSaveFileName",
+        "PySide6.QtWidgets.QFileDialog.getSaveFileName",
         return_value=(str(export_path), ""),
     ):
         window._export_table_widget(
@@ -1677,10 +1684,10 @@ def test_discogs_import_adds_and_updates_after_confirmation(
     try:
         crud_window.main_tabs.setCurrentIndex(DISCOGS_TAB_INDEX)
         with patch(
-            "main.QFileDialog.getOpenFileName",
+            "PySide6.QtWidgets.QFileDialog.getOpenFileName",
             return_value=(str(csv_path), ""),
         ), patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             crud_window._import_discogs_export()
@@ -1712,10 +1719,10 @@ def test_discogs_import_declined_changes_nothing(
     try:
         crud_window.main_tabs.setCurrentIndex(DISCOGS_TAB_INDEX)
         with patch(
-            "main.QFileDialog.getOpenFileName",
+            "PySide6.QtWidgets.QFileDialog.getOpenFileName",
             return_value=(str(csv_path), ""),
         ), patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.No,
         ):
             crud_window._import_discogs_export()
@@ -1734,8 +1741,8 @@ def test_discogs_import_cancelled_file_dialog_does_nothing(
     status_before = crud_window._discogs_status.text()
 
     with patch(
-        "main.QFileDialog.getOpenFileName", return_value=("", "")
-    ), patch("main.QMessageBox.question") as question:
+        "PySide6.QtWidgets.QFileDialog.getOpenFileName", return_value=("", "")
+    ), patch("PySide6.QtWidgets.QMessageBox.question") as question:
         crud_window._import_discogs_export()
 
     question.assert_not_called()
@@ -1750,8 +1757,8 @@ def test_discogs_import_rejects_a_file_that_is_not_a_discogs_export(
 
     crud_window.main_tabs.setCurrentIndex(DISCOGS_TAB_INDEX)
     with patch(
-        "main.QFileDialog.getOpenFileName", return_value=(str(bad), "")
-    ), patch("main.QMessageBox.question") as question:
+        "PySide6.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(bad), "")
+    ), patch("PySide6.QtWidgets.QMessageBox.question") as question:
         crud_window._import_discogs_export()
 
     question.assert_not_called()
@@ -1772,9 +1779,9 @@ def test_discogs_import_up_to_date_file_needs_no_confirmation(
     try:
         crud_window.main_tabs.setCurrentIndex(DISCOGS_TAB_INDEX)
         with patch(
-            "main.QFileDialog.getOpenFileName",
+            "PySide6.QtWidgets.QFileDialog.getOpenFileName",
             return_value=(str(csv_path), ""),
-        ), patch("main.QMessageBox.question") as question:
+        ), patch("PySide6.QtWidgets.QMessageBox.question") as question:
             crud_window._import_discogs_export()
 
         question.assert_not_called()
@@ -1909,7 +1916,7 @@ def test_ctrl_e_exports_the_rows_of_the_current_tab(
     export_path = tmp_path / "styles.csv"
 
     with patch(
-        "main.QFileDialog.getSaveFileName",
+        "PySide6.QtWidgets.QFileDialog.getSaveFileName",
         return_value=(str(export_path), ""),
     ):
         _trigger(window, "Ctrl+E")
@@ -1923,7 +1930,7 @@ def test_ctrl_e_on_the_dashboard_has_nothing_to_export(
 ) -> None:
     window.main_tabs.setCurrentIndex(1)
 
-    with patch("main.QFileDialog.getSaveFileName") as dialog:
+    with patch("PySide6.QtWidgets.QFileDialog.getSaveFileName") as dialog:
         _trigger(window, "Ctrl+E")
 
     dialog.assert_not_called()
@@ -2061,7 +2068,7 @@ def test_declining_the_confirmation_keeps_the_record(
         crud_window.table_widget.selectRow(_artist_row(crud_window, artist_id))
 
         with patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.No,
         ):
             crud_window.delete_button.click()
@@ -2085,7 +2092,7 @@ def test_confirmation_names_the_record_being_deleted(
         crud_window.table_widget.selectRow(_artist_row(crud_window, artist_id))
 
         with patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.No,
         ) as question:
             crud_window.delete_record()
@@ -2114,7 +2121,7 @@ def test_delete_key_on_the_record_list_deletes_after_confirming(
         QApplication.processEvents()
 
         with patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ) as question:
             QTest.keyClick(crud_window.table_widget, Qt.Key.Key_Delete)
@@ -2141,7 +2148,7 @@ def test_delete_key_in_a_text_box_does_not_delete_the_record(
         crud_window.search_box.setFocus()
         QApplication.processEvents()
 
-        with patch("main.QMessageBox.question") as question:
+        with patch("PySide6.QtWidgets.QMessageBox.question") as question:
             QTest.keyClick(crud_window.search_box, Qt.Key.Key_Delete)
             QApplication.processEvents()
 
@@ -2201,7 +2208,7 @@ def test_choosing_an_image_sets_and_shows_the_cover(
         assert ArtworkService().get(record_id) is None
 
         with patch(
-            "main.QFileDialog.getOpenFileName",
+            "PySide6.QtWidgets.QFileDialog.getOpenFileName",
             return_value=(str(_picture(tmp_path)), ""),
         ):
             crud_window.cover_choose_button.click()
@@ -2225,7 +2232,7 @@ def test_cancelling_the_file_dialog_changes_nothing(
     try:
         _select_record(crud_window, record_id)
 
-        with patch("main.QFileDialog.getOpenFileName", return_value=("", "")):
+        with patch("PySide6.QtWidgets.QFileDialog.getOpenFileName", return_value=("", "")):
             crud_window.cover_choose_button.click()
 
         assert ArtworkService().get(record_id) is None
@@ -2244,8 +2251,8 @@ def test_a_file_that_is_not_an_image_is_reported_not_stored(
         _select_record(crud_window, record_id)
 
         with patch(
-            "main.QFileDialog.getOpenFileName", return_value=(str(bad), "")
-        ), patch("main.QMessageBox.warning") as warning:
+            "PySide6.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(bad), "")
+        ), patch("PySide6.QtWidgets.QMessageBox.warning") as warning:
             crud_window.cover_choose_button.click()
 
         warning.assert_not_called()  # reported in the status line instead
@@ -2267,7 +2274,7 @@ def test_removing_the_cover_asks_first(
         assert crud_window.cover_remove_button.isEnabled()
 
         with patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.No,
         ) as question:
             crud_window.cover_remove_button.click()
@@ -2278,7 +2285,7 @@ def test_removing_the_cover_asks_first(
         assert question.call_args[0][4] == QMessageBox.StandardButton.No
 
         with patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             crud_window.cover_remove_button.click()
@@ -2394,7 +2401,7 @@ def test_deleting_a_record_deletes_its_cover(
     _select_record(crud_window, record_id)
 
     with patch(
-        "main.QMessageBox.question",
+        "PySide6.QtWidgets.QMessageBox.question",
         return_value=QMessageBox.StandardButton.Yes,
     ):
         crud_window.delete_button.click()
@@ -2421,7 +2428,7 @@ def test_deleting_a_row_of_another_table_leaves_covers_alone(
         crud_window.table_widget.selectRow(row)
 
         with patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             crud_window.delete_button.click()
@@ -2439,7 +2446,7 @@ def test_deleting_a_row_of_another_table_leaves_covers_alone(
 
 def _delete_selected(window: MainWindow) -> None:
     with patch(
-        "main.QMessageBox.question",
+        "PySide6.QtWidgets.QMessageBox.question",
         return_value=QMessageBox.StandardButton.Yes,
     ):
         window.delete_button.click()
@@ -2501,7 +2508,7 @@ def test_declining_the_delete_leaves_nothing_to_undo(
         crud_window.table_widget.selectRow(_artist_row(crud_window, artist_id))
 
         with patch(
-            "main.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.No,
         ):
             crud_window.delete_button.click()
@@ -2864,7 +2871,7 @@ def test_an_unknown_saved_theme_means_the_system_look(
 def test_a_theme_that_fails_is_reported_and_not_saved(
     window: MainWindow,
 ) -> None:
-    with patch("main.apply_theme", side_effect=ThemeError("boom")):
+    with patch("ui.window_state.apply_theme", side_effect=ThemeError("boom")):
         window._theme_actions["dark"].trigger()
 
     assert "Theme not applied: boom." in window.message_label.text()
@@ -2877,7 +2884,7 @@ def test_a_theme_that_fails_at_startup_keeps_the_saved_choice(
 ) -> None:
     Settings().set("theme", "dark")
 
-    with patch("main.apply_theme", side_effect=ThemeError("not installed")):
+    with patch("ui.window_state.apply_theme", side_effect=ThemeError("not installed")):
         window = MainWindow()
 
     # The window still opens, in the system look, and the choice is kept
@@ -2933,3 +2940,21 @@ def test_a_maximised_window_remembers_where_and_how_big_it_returns_to(
     # the size and position it will have when restored, not the full screen
     assert (saved.get("window_width"), saved.get("window_height")) == (900, 650)
     assert (saved.get("window_x"), saved.get("window_y")) == (40, 50)
+
+
+def test_form_fields_get_their_text_colour_back_after_a_theme(
+    window: MainWindow,
+) -> None:
+    """The visible bug: after Dark then System default, the fields of the
+    record form kept the theme's pale-blue text colour."""
+
+    _select_table_via_combo(window, "Records")
+    title = window.form_fields["Title"]
+    role = QPalette.ColorRole.Text
+    original = title.palette().color(role)
+
+    window._theme_actions["dark"].trigger()
+    window._theme_actions["light"].trigger()
+    window._theme_actions["system"].trigger()
+
+    assert title.palette().color(role) == original

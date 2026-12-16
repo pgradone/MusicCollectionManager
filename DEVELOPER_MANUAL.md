@@ -300,6 +300,7 @@ Settings must never stop the application starting or closing, so:
 - qt-material sets the application style to Fusion **and** installs a stylesheet, so returning to `system` clears the stylesheet *and* restores the original style, remembered before the first change;
 - an unknown name means `system`; a missing package or any failure raises `ThemeError` after restoring the system look, because a cosmetic problem must not stop the application;
 - `DENSITY_SCALE = "-2"` keeps lists such as a Schedule tall enough to use; the library's default spacing is generous.
+- returning to `system` must undo everything the theme changed, and clearing the stylesheet does not: qt-material also changes a colour in the **application palette**, and Qt does not restore each **widget's palette** when a stylesheet is removed, so every label, field, header and scroll bar kept the theme's accent colour as its text (a pale blue). `_restore_system_look()` therefore clears the stylesheet, restores the original style, resets the application palette, and resets the palette of every widget (the application sets no palette of its own, so an empty one is correct). A window-level test (`test_form_fields_get_their_text_colour_back_after_a_theme`) guards it; a lone top-level widget does *not* show the problem, so test with children inside a window.
 
 `MainWindow._build_menu()` builds **View > Theme** (a checkable, exclusive action group) and applies the saved theme without rewriting it. `_set_theme()` applies a choice and saves it; if applying fails it reports the problem, shows the system look, and does **not** overwrite the saved choice, so the theme returns once the package is installed. After every change the columns of all tables are re-measured, since type and spacing changed.
 
@@ -308,7 +309,38 @@ Settings must never stop the application starting or closing, so:
 - Its teardown also puts the system look back **and deletes the windows the test created**. Applying a stylesheet restyles every live widget, so leftover windows made the theme tests take over a minute.
 - Do not call `MainWindow.closeEvent` in a test without patching `window.db.connected` to `False`; it disconnects the shared database.
 
-## 18. UI Layer
+## 18. Code Layout: main.py and ui/
+
+The window is one class, `MainWindow`, built from mixins. Each mixin is a module in `ui/` and owns one area of the window; `main.py` holds what belongs to the window as a whole. The split moved code without rewriting it: every one of the original 89 `MainWindow` methods is character-for-character identical in its new home, and the window renders pixel-for-pixel the same as before.
+
+| Module | Class | Owns |
+| --- | --- | --- |
+| `main.py` | `MainWindow` | `__init__` (builds the window), `refresh_database`, `load_table_data`, `closeEvent`; `run_startup_tasks()` and `main()` |
+| `ui/browse.py` | `BrowseMixin` | the record list, the form, save, delete, undo, filtering, navigation between records |
+| `ui/related.py` | `RelatedMixin` | the tabs under the form: related records and junction tables |
+| `ui/schedule.py` | `ScheduleMixin` | a program's Schedule, and the programs that schedule a song |
+| `ui/dashboard.py`, `ui/reports.py`, `ui/search.py`, `ui/discogs.py` | one mixin each | the Dashboard, Reports, Search and Discogs tabs (reports also hold `REPORT_DEFINITIONS`) |
+| `ui/cover.py` | `CoverMixin`, `ArtworkLabel` | the cover panel of a record |
+| `ui/window_state.py` | `WindowStateMixin` | remembering the window, the View > Theme menu |
+| `ui/shortcuts.py` | `ShortcutsMixin` | keyboard shortcuts |
+| `ui/export.py` | `ExportMixin` | exporting a table |
+| `ui/common.py` | | `MAIN_TABLES`, `SOFT_FOREIGN_KEYS`, `TableItem` and a sort-key helper |
+| `ui/base.py` | `WindowBase` | declarations only, see below |
+
+### Why `ui/base.py` exists
+A mixin uses attributes created in `MainWindow.__init__` or in another mixin, and calls methods that live in other mixins. `WindowBase` (a `QMainWindow` subclass that every mixin derives from) declares all of those, so each file type-checks on its own and Pylance can follow them. It has two parts:
+- the instance attributes, with their types;
+- the methods one mixin calls on another, as stubs inside `if TYPE_CHECKING:`, so they exist for the type checker only and can never silently stand in for a real method at run time.
+
+**When you add a method** that another mixin or `MainWindow` will call, add a matching stub (same signature) to the `TYPE_CHECKING` block in `ui/base.py`. **When you add an attribute** set in one place and used in another, declare it there too. Pyright tells you when either is missing.
+
+### Rules that follow from the split
+- `main.py` re-exports the names other code imports from it (`__all__`: `MainWindow`, `main`, `run_startup_tasks`, `MAIN_TABLES`, `SOFT_FOREIGN_KEYS`, `REPORT_DEFINITIONS`, ...).
+- A test cannot patch a name in `main` to affect code that now lives in `ui/`. Patch the real object instead: `PySide6.QtWidgets.QMessageBox.question`, `PySide6.QtWidgets.QFileDialog.getSaveFileName`, or the module that uses the name (`ui.window_state.apply_theme`).
+- The mixins do not import `main` (that would be circular); they import `ui.base` and `ui.common`.
+- `ui/` also contains empty placeholder files from the original project scaffold (`artist_page.py`, `dialogs.py`, `main_window.py`, `program_page.py`, `record_page.py`, `song_page.py`, `style_page.py`). Nothing imports them.
+
+## 19. UI Layer
 
 The preferred dependency direction is:
 
@@ -342,7 +374,7 @@ The tabs under the record form come from `discover_relationships()`, not from ha
 ### Keyboard shortcuts
 `_install_shortcuts()` creates the `QShortcut` objects, keeps them in `self._shortcuts` keyed by their key text, and sets tooltips. Handlers do not duplicate behavior: they click the same button the mouse would (`save_button`, `new_button`, each tab's export button, and the Move Up / Move Down buttons of the open related tab). `Delete` is bound to the record list only (`Qt.ShortcutContext.WidgetShortcut` with `table_widget` as parent); a window-wide Delete would fire while erasing text in a box. `delete_record()` itself asks for confirmation, so the button and the key behave identically. `Ctrl+Z` is bound the same way (record list only) and presses `undo_button`.
 
-## 19. Why the Layers Matter
+## 20. Why the Layers Matter
 
 | Layer | Responsibility |
 |---|---|
@@ -357,7 +389,7 @@ The tabs under the record form come from `discover_relationships()`, not from ha
 
 This separation allows one layer to evolve without rewriting the entire application.
 
-## 20. Transaction Semantics
+## 21. Transaction Semantics
 
 Transaction control remains with `DatabaseManager`.
 
@@ -375,7 +407,7 @@ DatabaseManager:
 
 The transaction tests cover insert/update/delete with both commit and rollback behavior.
 
-## 21. Portability to Other Databases
+## 22. Portability to Other Databases
 
 The application is meant to be reusable on other databases (Access, Oracle) and for other collections. This section records where SQLite is actually used, what another database would have to replace, and which assumptions about the data and schema the code makes. It was written from the code, and the points marked *checked* are enforced by tests.
 
@@ -410,7 +442,7 @@ Of everything `DatabaseManager` offers, the layers above it call only these: `co
 ### What is not about the database
 The services and the window are about *music*: table names, `MAIN_TABLES`, `SOFT_FOREIGN_KEYS`, `REPORT_DEFINITIONS`, the Discogs tab. A different collection (for example videos) would replace `services/` and those lists and keep `core/`. That follows the design choice of a generic engine with domain services on top.
 
-## 22. Foreign Keys and Integrity
+## 23. Foreign Keys and Integrity
 
 SQLite foreign-key enforcement is part of the tested architecture.
 
@@ -420,7 +452,7 @@ Database integrity checks are also part of the test coverage.
 
 All foreign keys are `NO ACTION`: nothing cascades, and a row that other rows depend on cannot be deleted. Undo delete relies on this, and `tests/test_schema_assumptions.py` checks it (see Portability to Other Databases).
 
-## 23. Testing
+## 24. Testing
 
 The normal verification command is:
 
@@ -445,7 +477,7 @@ Tests cover the repository, CRUD, validation, composite keys, transactions, fore
 - **Qt items.** Read what you need from a `QTableWidgetItem` before triggering anything that rebuilds the table; the item is deleted by the rebuild.
 - Running the tests changes `Musi.db` and `Musi_crud_test.db` slightly. Restore them with `git checkout -- Musi.db tests/Musi_crud_test.db` before committing, and add files to git by name.
 
-## 24. Development Workflow
+## 25. Development Workflow
 
 A safe development cycle is:
 
@@ -461,7 +493,7 @@ A safe development cycle is:
 
 Keeping commits aligned with completed, passing milestones makes regressions easier to identify.
 
-## 25. Rules for Future Development
+## 26. Rules for Future Development
 
 ### Do not bypass `DatabaseManager`
 Do not introduce independent `sqlite3.connect(...)` calls in application code.
@@ -478,7 +510,7 @@ Use schema and relationship metadata rather than scattering table structure thro
 ### Keep UI database-agnostic
 The UI should ask services to perform application operations rather than constructing SQL.
 
-## 26. State of `main.py`
+## 27. State of `main.py`
 
 The goal set out earlier has been reached: `main.py` contains no SQL. Every table load, save and delete goes through `Repository`; related records go through `core.relationships` and `core.relationship_operations`; behavior with rules (schedules, Discogs, reports, search, import) goes through a service. What `main.py` still asks of `DatabaseManager` is schema metadata only (`columns()`, `primary_key()`).
 
@@ -500,10 +532,9 @@ Services ── Repository / Relationship Operations
 
 Known loose ends:
 
-- `main.py` is large (about 3,000 lines). The five tabs are natural candidates for separate modules.
 - Not every Qt dialog path is covered by tests.
 
-## 27. Adding a New Entity
+## 28. Adding a New Entity
 
 Preferred sequence:
 
@@ -517,7 +548,7 @@ Preferred sequence:
 8. Run `pytest -q`.
 9. Wire the UI only after the infrastructure tests pass.
 
-## 28. Database Architecture at a Glance
+## 29. Database Architecture at a Glance
 
 ```text
                          APPLICATION
@@ -555,7 +586,7 @@ Preferred sequence:
                  SQLite
 ```
 
-## 29. Final Architectural Principle
+## 30. Final Architectural Principle
 
 > **Application behavior belongs above the database infrastructure; database mechanics belong below it.**
 
