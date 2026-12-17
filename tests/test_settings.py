@@ -164,3 +164,4 @@ def test_first_run_defaults_include_the_window_and_table_choices(
     assert settings.get("window_x") is None
     assert settings.get("window_y") is None
     assert settings.get("last_table") is None
+    assert settings.get("last_tab") == 0

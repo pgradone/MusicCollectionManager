@@ -5,11 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import (
-    QAction,
-    QActionGroup,
-    QGuiApplication,
-)
+from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QTableWidget,
@@ -90,6 +86,16 @@ class WindowStateMixin(WindowBase):
         if index >= 0 and index != self.table_combo.currentIndex():
             self.table_combo.setCurrentIndex(index)
 
+    def _restore_last_tab(self) -> None:
+        """Open on the tab that was showing last time."""
+
+        index = self._saved_int(
+            self.settings.get("last_tab"), 0, self.main_tabs.count() - 1
+        )
+
+        if index is not None and index != self.main_tabs.currentIndex():
+            self.main_tabs.setCurrentIndex(index)
+
     def _save_window_state(self) -> None:
         # The position saved is the FRAME's (title bar and borders
         # included), because that is what move() takes when it is
@@ -115,6 +121,7 @@ class WindowStateMixin(WindowBase):
                 "window_y": position.y(),
                 "maximized": self.isMaximized(),
                 "last_table": self.current_table or None,
+                "last_tab": self.main_tabs.currentIndex(),
             }
         )
 
@@ -134,6 +141,11 @@ class WindowStateMixin(WindowBase):
             group.addAction(action)
             theme_menu.addAction(action)
             self._theme_actions[name] = action
+
+        help_action = QAction("&Keyboard Shortcuts", self)
+        help_action.setShortcut(QKeySequence("F1"))
+        help_action.triggered.connect(self._show_shortcut_help)
+        self.menuBar().addMenu("&Help").addAction(help_action)
 
         # At startup: apply what was saved, without rewriting it.
         self._set_theme(self.settings.get("theme"), save=False)

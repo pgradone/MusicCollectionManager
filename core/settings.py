@@ -30,6 +30,7 @@ def default_settings() -> dict[str, Any]:
         "window_y": None,
         "maximized": False,
         "last_table": None,
+        "last_tab": 0,
     }
 
 

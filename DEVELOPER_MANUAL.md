@@ -283,7 +283,7 @@ Configuration lives in `config.py`: `AUTO_BACKUP`, `MAX_BACKUPS`, `BACKUP_FOLDER
 ## 17. Settings, Window State and Themes
 
 ### `core/settings.py`
-`Settings` reads and writes `config.SETTINGS_FILE` (`settings.json`). Keys: `theme`, `window_width`, `window_height`, `window_x`, `window_y`, `maximized`, `last_table`. `get()`, `set()` (writes at once) and `update()` (several values, one write).
+`Settings` reads and writes `config.SETTINGS_FILE` (`settings.json`). Keys: `theme`, `window_width`, `window_height`, `window_x`, `window_y`, `maximized`, `last_table`, `last_tab`. `get()`, `set()` (writes at once) and `update()` (several values, one write).
 
 Settings must never stop the application starting or closing, so:
 - a file that cannot be read, or is not a JSON object, is renamed to `settings.json.bad` (kept, not destroyed) and the defaults are used;
@@ -292,6 +292,7 @@ Settings must never stop the application starting or closing, so:
 
 ### Window state (`MainWindow`)
 - `_restore_window_geometry()` runs right after the default `resize()`. `_saved_int()` accepts only real in-range integers (a `bool` is not one), so a hand-edited or damaged value is ignored rather than crashing or producing a tiny window. `_is_reachable()` rejects a saved position that is not on any connected screen. `maximized` counts only when it is exactly `True`.
+- `_restore_last_tab()` runs after `_restore_last_table()` and reopens the main tab that was showing (an integer in range, validated like the sizes; setting the tab loads its data through the normal tab-change path).
 - `_restore_last_table()` runs **after** the first `refresh_database()` and selects the table through the combo box. Setting `current_table` alone would load the table but leave the combo box on the first entry (see the combo-box note under Testing).
 - `_save_window_state()` runs first in `closeEvent`. It stores the **frame** position (`frameGeometry().topLeft()`), because `move()` takes the frame's corner, and the inner size. Saving `geometry()` instead drifts the window by the frame's width at every start. For a maximised window it works back to where the frame will be after restoring (`normalGeometry()` minus the frame offset). A test opens and closes the window three times to guard against drift.
 
@@ -373,6 +374,8 @@ The tabs under the record form come from `discover_relationships()`, not from ha
 
 ### Keyboard shortcuts
 `_install_shortcuts()` creates the `QShortcut` objects, keeps them in `self._shortcuts` keyed by their key text, and sets tooltips. Handlers do not duplicate behavior: they click the same button the mouse would (`save_button`, `new_button`, each tab's export button, and the Move Up / Move Down buttons of the open related tab). `Delete` is bound to the record list only (`Qt.ShortcutContext.WidgetShortcut` with `table_widget` as parent); a window-wide Delete would fire while erasing text in a box. `delete_record()` itself asks for confirmation, so the button and the key behave identically. `Ctrl+Z` is bound the same way (record list only) and presses `undo_button`.
+
+**Esc** is not a `QShortcut`. `EscapeClearsText` (in `ui/shortcuts.py`) is an event filter installed on the three search/lookup boxes; it empties a box that has text and lets Esc through untouched otherwise, so Esc still cancels a cell edit or closes a dialog. A shortcut was avoided because Esc is the universal "cancel" key. **Help > Keyboard Shortcuts (F1)** is a `QAction` in `_build_menu()` that opens a small non-modal window built from `SHORTCUT_HELP`, a list of `(label, keys, description)` rows in `ui/shortcuts.py`. That list is the single source for the help; `test_the_help_lists_exactly_the_shortcuts_that_exist` compares its keys with `self._shortcuts` plus Esc and F1, so adding or removing a shortcut without updating the list fails the tests. The help table sizes itself to its rows (`AdjustToContents`) because row height depends on the theme; a fixed height once hid the last rows in the dark theme.
 
 ## 20. Why the Layers Matter
 

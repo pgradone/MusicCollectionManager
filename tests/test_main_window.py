@@ -37,6 +37,7 @@ from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QDropEvent,
+    QKeyEvent,
     QKeySequence,
     QPalette,
     QShortcut,
@@ -65,6 +66,7 @@ from services.record_service import RecordService
 from services.report_service import ReportService
 from services.song_service import SongService
 from theme import ThemeError, apply_theme, current_theme
+from ui.shortcuts import SHORTCUT_HELP
 from core.repository import repository_for
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -2958,3 +2960,165 @@ def test_form_fields_get_their_text_colour_back_after_a_theme(
     window._theme_actions["system"].trigger()
 
     assert title.palette().color(role) == original
+
+
+# ============================================================
+# Keyboard polish (Milestone 9C)
+# ============================================================
+
+
+def _help_menu_action(window: MainWindow) -> QAction:
+    menu = window.menuBar().actions()[1].menu()
+    assert isinstance(menu, QMenu)
+    return menu.actions()[0]
+
+
+def test_the_help_lists_exactly_the_shortcuts_that_exist(
+    window: MainWindow,
+) -> None:
+    """One list feeds the Help window; if a shortcut is added or removed
+    and the list is not, this fails."""
+
+    listed = {key for _label, keys, _text in SHORTCUT_HELP for key in keys}
+
+    assert listed == set(window._shortcuts) | {"Esc", "F1"}
+
+
+def test_the_help_menu_shows_the_shortcut_list(window: MainWindow) -> None:
+    action = _help_menu_action(window)
+    assert action.text() == "&Keyboard Shortcuts"
+    assert action.shortcut() == QKeySequence("F1")
+
+    action.trigger()
+
+    dialog = window._shortcut_help_dialog
+    assert dialog is not None and dialog.isVisible()
+    table = dialog.findChild(QTableWidget)
+    assert table is not None
+    assert table.rowCount() == len(SHORTCUT_HELP)
+    shown = [
+        (table.item(r, 0).text(), table.item(r, 1).text())  # type: ignore[union-attr]
+        for r in range(table.rowCount())
+    ]
+    assert shown == [(label, text) for label, _keys, text in SHORTCUT_HELP]
+    dialog.close()
+
+
+def test_asking_for_help_twice_reuses_the_window(window: MainWindow) -> None:
+    action = _help_menu_action(window)
+
+    action.trigger()
+    first = window._shortcut_help_dialog
+    action.trigger()
+
+    assert window._shortcut_help_dialog is first
+    assert first is not None
+    first.close()
+
+
+def test_f1_opens_the_shortcut_list(shown_window: MainWindow) -> None:
+    _press(shown_window, "F1")
+
+    dialog = shown_window._shortcut_help_dialog
+    assert dialog is not None and dialog.isVisible()
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("tab", "box"),
+    [(0, "search_box"), (3, "_global_search_box"), (4, "_discogs_id_box")],
+)
+def test_esc_clears_the_box_you_are_typing_in(
+    shown_window: MainWindow, tab: int, box: str
+) -> None:
+    line = getattr(shown_window, box)
+    shown_window.main_tabs.setCurrentIndex(tab)
+    line.setText("something")
+    line.setFocus()
+    QApplication.processEvents()
+
+    QTest.keyClick(line, Qt.Key.Key_Escape)
+
+    assert line.text() == ""
+
+
+def test_clearing_the_filter_with_esc_shows_every_row_again(
+    shown_window: MainWindow,
+) -> None:
+    window = shown_window
+    window.load_table_data("Artists")
+    total = window.table_widget.rowCount()
+    window.search_box.setFocus()
+    window.search_box.setText("zzzzzz-no-such-artist")
+    assert any(window.table_widget.isRowHidden(r) for r in range(total))
+
+    QTest.keyClick(window.search_box, Qt.Key.Key_Escape)
+
+    assert not any(window.table_widget.isRowHidden(r) for r in range(total))
+
+
+def test_esc_is_left_alone_when_there_is_nothing_to_clear(
+    window: MainWindow,
+) -> None:
+    escape = window._escape_filters[0]
+    box = window.search_box
+
+    def key_event(key: Qt.Key, modifiers: Qt.KeyboardModifier) -> QKeyEvent:
+        return QKeyEvent(QEvent.Type.KeyPress, key, modifiers)
+
+    esc = key_event(Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+
+    box.setText("")
+    assert escape.eventFilter(box, esc) is False  # passes through
+
+    box.setText("abc")
+    assert escape.eventFilter(box, key_event(Qt.Key.Key_A, Qt.KeyboardModifier.NoModifier)) is False
+    assert escape.eventFilter(box, key_event(Qt.Key.Key_Escape, Qt.KeyboardModifier.ShiftModifier)) is False
+    assert box.text() == "abc"
+
+    assert escape.eventFilter(box, esc) is True
+    assert box.text() == ""
+
+
+def test_the_last_tab_is_opened_again(qapp: QApplication) -> None:
+    assert _window_with_settings(last_tab=3).main_tabs.currentIndex() == 3
+
+
+@pytest.mark.parametrize("value", [-1, 99, "Search", 1.5, True, None])
+def test_an_unusable_saved_tab_is_ignored(
+    qapp: QApplication, value: Any
+) -> None:
+    assert _window_with_settings(last_tab=value).main_tabs.currentIndex() == 0
+
+
+def test_a_first_run_opens_on_the_browse_tab(qapp: QApplication) -> None:
+    assert MainWindow().main_tabs.currentIndex() == 0
+
+
+def test_the_tab_is_saved_and_comes_back(qapp: QApplication) -> None:
+    first = MainWindow()
+    first.main_tabs.setCurrentIndex(2)
+    first._save_window_state()
+    assert Settings().get("last_tab") == 2
+
+    assert MainWindow().main_tabs.currentIndex() == 2
+
+
+@pytest.mark.parametrize("theme_name", ["system", "light", "dark"])
+def test_every_row_of_the_shortcut_list_is_visible_in_every_look(
+    window: MainWindow, theme_name: str
+) -> None:
+    """The themes have taller rows; a fixed window height once hid the
+    last entries behind a scroll bar in the dark theme."""
+
+    window._theme_actions[theme_name].trigger()
+    window._show_shortcut_help()
+    QApplication.processEvents()
+
+    dialog = window._shortcut_help_dialog
+    assert dialog is not None
+    table = dialog.findChild(QTableWidget)
+    assert table is not None
+
+    assert table.verticalScrollBar().maximum() == 0
+    dialog.close()

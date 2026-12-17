@@ -11,13 +11,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import (
     QAction,
     QShortcut,
 )
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QFormLayout,
     QGroupBox,
     QLabel,
@@ -60,6 +61,7 @@ class WindowBase(QMainWindow):
     _discogs_tracks_group: QGroupBox
     _discogs_tracks_table: QTableWidget
     _discogs_widget: QWidget
+    _escape_filters: list[QObject]
     _form_fk_links: dict[QWidget, tuple[str, str]]
     _global_search_box: QLineEdit
     _last_search_results: list[SearchResult]
@@ -74,6 +76,7 @@ class WindowBase(QMainWindow):
     _search_summary_label: QLabel
     _search_table: QTableWidget
     _search_widget: QWidget
+    _shortcut_help_dialog: QDialog | None
     _shortcuts: dict[str, QShortcut]
     _subform_sort_state: dict[str, tuple[int, Qt.SortOrder]]
     _theme_actions: dict[str, QAction]
@@ -110,6 +113,9 @@ class WindowBase(QMainWindow):
     if TYPE_CHECKING:
         # Methods that one mixin calls and another defines.
         def refresh_database(self) -> None:
+            ...
+
+        def _show_shortcut_help(self) -> None:
             ...
 
         def load_table_data(self, table_name: str | None = None) -> None:

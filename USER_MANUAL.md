@@ -84,7 +84,7 @@ The window has five tabs along the top. **Ctrl+1** to **Ctrl+5** jump between th
 Messages about what the application just did, such as "Record saved.", appear above the table in Browse. Reports, Search and Discogs show theirs in a line just above their list.
 
 ### Remembering where you left off
-The application remembers the size and position of its window, whether it was maximised, and which table you were looking at, and opens the same way next time. If the saved position would be off the screens connected now (for example a second monitor that is unplugged), the position is ignored and the window opens in view.
+The application remembers the size and position of its window, whether it was maximised, which table you were looking at, and which tab was open, and opens the same way next time. If the saved position would be off the screens connected now (for example a second monitor that is unplugged), the position is ignored and the window opens in view.
 
 These choices are kept in a file called `settings.json` next to the program. Deleting it returns everything to the defaults. If it is ever damaged, the application ignores it, carries on with the defaults, and keeps the damaged file as `settings.json.bad`.
 
@@ -301,6 +301,7 @@ A release can belong to one record only, and a record can have only one release.
 | --- | --- |
 | Ctrl+1 to Ctrl+5 | Go to Browse, Dashboard, Reports, Search or Discogs |
 | Ctrl+F | Jump to the search or filter box of the current tab (Browse, Search, Discogs) |
+| Esc | Empty the search or filter box you are typing in (with nothing in it, Esc does what it always did) |
 | F5 | Reload what the current tab shows |
 | Ctrl+E | Export the rows shown on the current tab to CSV, Excel or PDF |
 | Ctrl+N | Start a new record (Browse) |
@@ -308,8 +309,9 @@ A release can belong to one record only, and a record can have only one release.
 | Alt+Up / Alt+Down | Move the selected rows of a Program's Schedule up or down |
 | Delete | Delete the selected record, after asking you to confirm (only while the list of rows has the focus) |
 | Ctrl+Z | Bring back the record you just deleted (only while the list of rows has the focus; same as Undo delete) |
+| F1 | Show this list of shortcuts in a small window (also **Help, then Keyboard Shortcuts**) |
 
-Hovering over a tab or button shows its shortcut. The Delete key only acts while the list of rows has the focus, never while you are typing in a box, and it always asks for confirmation first.
+**Help, then Keyboard Shortcuts** (or F1) shows this same list inside the application. Hovering over a tab or button shows its shortcut. The Delete key only acts while the list of rows has the focus, never while you are typing in a box, and it always asks for confirmation first.
 
 ## 18. Summary
 

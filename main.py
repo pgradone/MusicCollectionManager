@@ -275,6 +275,7 @@ class MainWindow(
 
         self.refresh_database()
         self._restore_last_table()
+        self._restore_last_tab()
 
     def refresh_database(self) -> None:
         info = collect_database_info(self.db)
