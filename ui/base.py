@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.context import DatabaseContext
-from core.database import DatabaseManager
+from core.database import BaseDatabaseManager
 from core.settings import Settings
 from services.delete_undo import DeleteUndo
 from services.search_service import SearchResult
@@ -91,7 +91,7 @@ class WindowBase(QMainWindow):
     cover_remove_button: QPushButton
     current_row: dict[str, Any] | None
     current_table: Any
-    db: DatabaseManager
+    db: BaseDatabaseManager
     delete_button: QPushButton
     form_fields: dict[str, QWidget]
     form_group: QGroupBox

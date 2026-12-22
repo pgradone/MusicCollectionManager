@@ -26,6 +26,7 @@ Responsibilities
 from __future__ import annotations
 
 import sqlite3
+from abc import ABC, abstractmethod
 import logging
 import time
 
@@ -51,7 +52,240 @@ class QueryError(DatabaseError):
     """SQL execution error."""
 
 
-class DatabaseManager:
+class BaseDatabaseManager(ABC):
+    """
+    What every database backend shares: one instance per backend, the
+    context-manager and transaction wrappers, query timing, and the
+    schema questions that can be answered from columns() and
+    foreign_keys().
+
+    A backend supplies the methods marked @abstractmethod below and a
+    `dialect`. Rows returned by fetchone/fetchall and the schema methods
+    can be indexed by column name.
+    """
+
+    _instance = None
+
+    # The SQL this database speaks; Repository asks for it.
+    dialect: SqlDialect
+
+    database: Any
+    connected: bool
+    logger: logging.Logger
+
+    # ---- what a backend must provide --------------------------------
+
+    @abstractmethod
+    def connect(self) -> None: ...
+
+    @abstractmethod
+    def disconnect(self) -> None: ...
+
+    @abstractmethod
+    def commit(self) -> None: ...
+
+    @abstractmethod
+    def rollback(self) -> None: ...
+
+    @abstractmethod
+    def begin(self) -> None: ...
+
+    @abstractmethod
+    def execute(
+        self, sql: str, parameters: Sequence[Any] | None = None
+    ) -> Any:
+        """Run one statement and return a cursor (rowcount, fetchone, fetchall)."""
+
+    @abstractmethod
+    def executemany(
+        self, sql: str, values: Sequence[Sequence[Any]]
+    ) -> None: ...
+
+    @abstractmethod
+    def tables(self) -> list[str]: ...
+
+    @abstractmethod
+    def columns(self, table: str) -> list[Any]:
+        """Rows with: cid, name, type, notnull, dflt_value, pk (1-based
+        position within the primary key, 0 when not part of it)."""
+
+    @abstractmethod
+    def foreign_keys(self, table: str) -> list[Any]:
+        """Rows with: id, seq, table, from, to, on_update, on_delete, match."""
+
+    @abstractmethod
+    def indexes(self, table: str) -> list[Any]:
+        """Rows with: seq, name, unique, origin, partial."""
+
+    @abstractmethod
+    def table_exists(self, table: str) -> bool: ...
+
+    @abstractmethod
+    def count(self, table: str) -> int: ...
+
+    @abstractmethod
+    def exists(self, table: str, pk_name: str, value: Any) -> bool: ...
+
+    @abstractmethod
+    def integrity_check(self) -> Any:
+        """Whether the database is sound: "ok" when it is, otherwise a short
+        description of the first problem found. What "sound" means is the
+        backend's own (SQLite checks its file; PostgreSQL checks foreign
+        keys), so only "ok" is portable."""
+
+    @property
+    @abstractmethod
+    def last_insert_id(self) -> Any:
+        """The key of the row just inserted, where the database can say;
+        None where it cannot (the repository then uses RETURNING)."""
+
+    def __new__(cls):
+        # Each backend is its own singleton: look in this class only, so a
+        # subclass never picks up its parent's instance.
+        instance = cls.__dict__.get("_instance")
+        if instance is None:
+            instance = super().__new__(cls)
+            cls._instance = instance
+        return instance
+
+    def __enter__(self) -> "BaseDatabaseManager":
+
+        self.connect()
+
+        return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType]
+    ) -> None:
+
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        finally:
+            self.disconnect()
+
+    def _timer(self) -> float:
+
+        return time.perf_counter()
+
+    def _log_query(
+        self,
+        sql: str,
+        elapsed: float
+    ) -> None:
+
+        self.logger.debug(
+            "%.3f ms | %s",
+            elapsed * 1000,
+            sql.replace("\n", " ")
+        )
+
+    def fetchone(
+        self,
+        sql: str,
+        parameters: Sequence[Any] | None = None
+    ) -> Any | None:
+
+        return self.execute(
+            sql,
+            parameters
+        ).fetchone()
+
+    def fetchall(
+        self,
+        sql: str,
+        parameters: Sequence[Any] | None = None
+    ) -> list[Any]:
+
+        return self.execute(
+            sql,
+            parameters
+        ).fetchall()
+
+    class _Transaction:
+        """
+        Internal transaction context manager.
+
+        Usage:
+            with db.transaction():
+                ...
+        """
+
+        def __init__(self, db: "BaseDatabaseManager"):
+            self.db = db
+
+        def __enter__(self) -> "BaseDatabaseManager":
+            self.db.begin()
+            return self.db
+
+        def __exit__(
+            self,
+            exc_type: Optional[type[BaseException]],
+            exc_val: Optional[BaseException],
+            exc_tb: Optional[TracebackType]
+        ) -> bool:
+
+            if exc_type is None:
+                self.db.commit()
+            else:
+                self.db.rollback()
+
+            # propagate any exception
+            return False
+
+    def transaction(self) -> "DatabaseManager._Transaction":
+        """
+        Returns a transaction context manager.
+        """
+
+        return BaseDatabaseManager._Transaction(self)
+
+    def primary_key(self, table: str) -> Optional[str]:
+
+        for column in self.columns(table):
+
+            if column["pk"]:
+                return column["name"]
+
+        return None
+
+    def referenced_by(self, table: str) -> list[tuple[str, Any]]:
+
+        references: list[tuple[str, Any]] = []
+
+        for candidate in self.tables():
+
+            for fk in self.foreign_keys(candidate):
+
+                if fk["table"].upper() == table.upper():
+                    references.append((candidate, fk))
+
+        return references
+
+    def is_association_table(self, table: str) -> bool:
+
+        foreign_keys = self.foreign_keys(table)
+
+        if len(foreign_keys) != 2:
+            return False
+
+        primary_keys = [column["name"] for column in self.columns(table) if column["pk"]]
+        key_columns = [fk["from"] for fk in foreign_keys]
+
+        return set(primary_keys) == set(key_columns)
+
+    @property
+    def database_path(self) -> str:
+
+        return str(self.database)
+
+
+class DatabaseManager(BaseDatabaseManager):
     """
     Singleton SQLite manager.
 
@@ -62,16 +296,6 @@ class DatabaseManager:
 
     # The SQL this database speaks; Repository asks for it.
     dialect: SqlDialect = SQLITE
-
-    # --------------------------------------------------
-
-    def __new__(cls):
-
-        if cls._instance is None:
-
-            cls._instance = super().__new__(cls)
-
-        return cls._instance
 
     # --------------------------------------------------
 
@@ -92,33 +316,6 @@ class DatabaseManager:
         self.connected = False
 
         self.logger = logging.getLogger("Database")
-
-    # --------------------------------------------------
-    # Context manager
-    # --------------------------------------------------
-
-    def __enter__(self) -> "DatabaseManager":
-
-        self.connect()
-
-        return self
-
-    # --------------------------------------------------
-
-    def __exit__(
-        self,
-        exc_type: Optional[type[BaseException]],
-        exc_val: Optional[BaseException],
-        exc_tb: Optional[TracebackType]
-    ) -> None:
-
-        try:
-            if exc_type is None:
-                self.commit()
-            else:
-                self.rollback()
-        finally:
-            self.disconnect()
 
     # --------------------------------------------------
     # Connection
@@ -214,28 +411,6 @@ class DatabaseManager:
         self.execute("BEGIN")
 
     # --------------------------------------------------
-    # Internal helpers
-    # --------------------------------------------------
-
-    def _timer(self) -> float:
-
-        return time.perf_counter()
-
-    # --------------------------------------------------
-
-    def _log_query(
-        self,
-        sql: str,
-        elapsed: float
-    ) -> None:
-
-        self.logger.debug(
-            "%.3f ms | %s",
-            elapsed * 1000,
-            sql.replace("\n", " ")
-        )
-
-    # --------------------------------------------------
     # SQL execution
     # --------------------------------------------------
 
@@ -314,76 +489,6 @@ class DatabaseManager:
         self._log_query(sql, elapsed)
 
     # --------------------------------------------------
-
-    def fetchone(
-        self,
-        sql: str,
-        parameters: Sequence[Any] | None = None
-    ) -> Any | None:
-
-        return self.execute(
-            sql,
-            parameters
-        ).fetchone()
-
-    # --------------------------------------------------
-
-    def fetchall(
-        self,
-        sql: str,
-        parameters: Sequence[Any] | None = None
-    ) -> list[Any]:
-
-        return self.execute(
-            sql,
-            parameters
-        ).fetchall()
-    
-    # --------------------------------------------------
-    # Transaction context manager
-    # --------------------------------------------------
-
-    class _Transaction:
-        """
-        Internal transaction context manager.
-
-        Usage:
-            with db.transaction():
-                ...
-        """
-
-        def __init__(self, db: "DatabaseManager"):
-            self.db = db
-
-        def __enter__(self) -> "DatabaseManager":
-            self.db.begin()
-            return self.db
-
-        def __exit__(
-            self,
-            exc_type: Optional[type[BaseException]],
-            exc_val: Optional[BaseException],
-            exc_tb: Optional[TracebackType]
-        ) -> bool:
-
-            if exc_type is None:
-                self.db.commit()
-            else:
-                self.db.rollback()
-
-            # propagate any exception
-            return False
-
-    # --------------------------------------------------
-
-    def transaction(self) -> "DatabaseManager._Transaction":
-        """
-        Returns a transaction context manager.
-        """
-
-        return DatabaseManager._Transaction(self)
-
-    # --------------------------------------------------
     # Schema information
     # --------------------------------------------------
 
@@ -427,46 +532,6 @@ class DatabaseManager:
         return self.fetchall(
             f"PRAGMA index_list([{table}])"
         )
-
-    # --------------------------------------------------
-
-    def primary_key(self, table: str) -> Optional[str]:
-
-        for column in self.columns(table):
-
-            if column["pk"]:
-                return column["name"]
-
-        return None
-
-    # --------------------------------------------------
-
-    def referenced_by(self, table: str) -> list[tuple[str, sqlite3.Row]]:
-
-        references: list[tuple[str, sqlite3.Row]] = []
-
-        for candidate in self.tables():
-
-            for fk in self.foreign_keys(candidate):
-
-                if fk["table"].upper() == table.upper():
-                    references.append((candidate, fk))
-
-        return references
-
-    # --------------------------------------------------
-
-    def is_association_table(self, table: str) -> bool:
-
-        foreign_keys = self.foreign_keys(table)
-
-        if len(foreign_keys) != 2:
-            return False
-
-        primary_keys = [column["name"] for column in self.columns(table) if column["pk"]]
-        key_columns = [fk["from"] for fk in foreign_keys]
-
-        return set(primary_keys) == set(key_columns)
 
     # --------------------------------------------------
 
@@ -552,13 +617,4 @@ class DatabaseManager:
         assert row is not None
 
         return row[0]
-
-    # --------------------------------------------------
-    # Database information
-    # --------------------------------------------------
-
-    @property
-    def database_path(self) -> str:
-
-        return str(self.database)
  

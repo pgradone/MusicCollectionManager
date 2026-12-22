@@ -229,7 +229,37 @@ Choose a file name and finish it with the format you want:
 
 The suggested folder is `exports`, next to the application. If there is nothing to show you are told so and nothing is written. The Dashboard has no Export button.
 
-## 14. Backups
+## 14. Using PostgreSQL Instead of SQLite
+
+Everything above describes the application as it normally runs, on its own **SQLite** file, `Musi.db`. It can also use a **PostgreSQL** database server instead. This is optional; if you do nothing, nothing changes.
+
+### Setting it up
+1. Install the driver once: `pip install -r requirements-postgres.txt`.
+2. Create an empty database on your PostgreSQL server, for example `musi`.
+3. Copy your collection into it. `Musi.db` is only read, never changed:
+
+   ```
+   python -m tools.migrate_to_postgres --sqlite Musi.db --dsn "postgresql://user:password@localhost:5432/musi"
+   ```
+
+   The tool prints each table with the number of rows copied and lists anything it had to adjust or could not copy. A line saying "complete" means everything was copied. If the tables already exist it stops and tells you to add `--drop` to replace them.
+4. Tell the application to use it, in the same PowerShell window you start it from:
+
+   ```
+   $env:MCM_DATABASE_BACKEND = "postgres"
+   $env:MCM_POSTGRES_DSN = "postgresql://user:password@localhost:5432/musi"
+   python main.py
+   ```
+
+   To go back to SQLite, start the application without those two lines (or close the window that had them).
+
+### Good to know
+- **Two separate copies.** After the copy, `Musi.db` and the PostgreSQL database are independent: a change in one does not appear in the other.
+- **Backups.** The automatic daily backup copies the SQLite file, so it is skipped when you use PostgreSQL; the log says so. Back the database up with PostgreSQL's own `pg_dump`. Cover images are still files in the `artwork` folder and are not part of a database backup.
+- **Small differences.** Whole numbers in a decimal column, such as a record's value, show with a decimal point (`4.0`). Songs with the same title are listed in key order. Record numbers of deleted records are not reused.
+- **Your password** is in the connection string you typed. The application never shows it or writes it to the log or to `settings.json`.
+
+## 15. Backups
 
 The application protects the database for you. The first time you start it each day, it copies the database into the `backups` folder, named `Musi_<date>_<time>.db`, and keeps the newest 30 (about a month of history). Starting it again the same day does not make another copy. What the application does is recorded in `logs/music_collection.log`.
 
@@ -245,7 +275,7 @@ A day's backup is the database as it was at the first start of that day, so befo
 4. Perform the changes.
 5. Verify the application afterward.
 
-## 15. Troubleshooting
+## 16. Troubleshooting
 
 ### Expected data is missing
 Check that the intended database is being used and refresh/restart the application.
@@ -271,7 +301,13 @@ The lookup only knows the releases in the application's Discogs list. If the rel
 ### A release cannot be linked to a record
 A release can belong to one record only, and a record can have only one release. Look at the record or release that already holds the link.
 
-## 16. Glossary
+### "The PostgreSQL backend needs the psycopg package"
+Install it with `pip install -r requirements-postgres.txt`.
+
+### "No PostgreSQL connection string is configured"
+`MCM_DATABASE_BACKEND` is set to `postgres` but `MCM_POSTGRES_DSN` is not. Set both in the window you start the application from.
+
+## 17. Glossary
 
 **Artist** — A performer or musical act.
 
@@ -295,7 +331,7 @@ A release can belong to one record only, and a record can have only one release.
 
 **Discogs release** — An item of your Discogs collection, identified by its release number.
 
-## 17. Keyboard Shortcuts
+## 18. Keyboard Shortcuts
 
 | Keys | What it does |
 | --- | --- |
@@ -313,6 +349,6 @@ A release can belong to one record only, and a record can have only one release.
 
 **Help, then Keyboard Shortcuts** (or F1) shows this same list inside the application. Hovering over a tab or button shows its shortcut. The Delete key only acts while the list of rows has the focus, never while you are typing in a box, and it always asks for confirmation first.
 
-## 18. Summary
+## 19. Summary
 
 MusicCollectionManager is a connected model of a music collection. Artists, songs, records, styles, programs, and schedules are structured data, while their associations are represented explicitly so the collection can remain consistent as it grows.

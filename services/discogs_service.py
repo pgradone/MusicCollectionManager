@@ -188,7 +188,7 @@ class DiscogsService:
 
         results = []
 
-        for release in self._discogs.all(order_by="Artist"):
+        for release in self._discogs.all(order_by=["Artist", "Title"]):
             record = record_by_release.get(release["release_id"])
 
             if linked is True and record is None:

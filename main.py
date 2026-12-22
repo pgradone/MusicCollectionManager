@@ -30,9 +30,10 @@ from PySide6.QtWidgets import (
 )
 
 import config
+from core.backend import create_database_manager
 from core.backup import backup_database, todays_backup
 from core.context import DatabaseContext
-from core.database import ConnectionError, DatabaseManager
+from core.database import BaseDatabaseManager, ConnectionError
 from core.logger import initialise_logger
 from core.repository import repository_for
 from core.settings import Settings
@@ -76,7 +77,7 @@ class DatabaseInfo(TypedDict):
     message: str
 
 
-def collect_database_info(db: DatabaseManager) -> DatabaseInfo:
+def collect_database_info(db: BaseDatabaseManager) -> DatabaseInfo:
     """Connect to the database and return a small summary for the UI."""
 
     try:
@@ -84,7 +85,7 @@ def collect_database_info(db: DatabaseManager) -> DatabaseInfo:
         tables = db.tables()
         return {
             "connected": True,
-            "database": str(db.database),
+            "database": db.database_path,
             "tables": tables,
             "message": "Database connection established.",
         }
@@ -92,7 +93,7 @@ def collect_database_info(db: DatabaseManager) -> DatabaseInfo:
         logger.exception("Could not connect to the database")
         return {
             "connected": False,
-            "database": str(db.database),
+            "database": db.database_path,
             "tables": [],
             "message": str(exc),
         }
@@ -121,7 +122,7 @@ class MainWindow(
     def __init__(self) -> None:
         super().__init__()
 
-        self.db = DatabaseManager()
+        self.db = create_database_manager()
         self.context = DatabaseContext(self.db)
         self._deletions = DeleteUndo(self.context)
         self.settings = Settings()
@@ -414,6 +415,19 @@ def run_startup_tasks() -> None:
     """
 
     initialise_logger()
+
+    # The automatic backup copies the SQLite database file. For any other
+    # database that file is not the data in use, so a copy of it would be
+    # a misleading "backup": say so instead, and leave the job to the
+    # database's own tools.
+    if config.DATABASE_BACKEND != "sqlite":
+        logger.info(
+            "Automatic backup is for the SQLite file only and is skipped "
+            "for the %s database; back that up with its own tools "
+            "(for PostgreSQL: pg_dump).",
+            config.DATABASE_BACKEND,
+        )
+        return
 
     # One backup per day is enough: with MAX_BACKUPS of 30 that keeps
     # thirty days of history instead of thirty launches' worth.

@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 
 from core.context import DatabaseContext
-from core.dialect import SQLITE, SqlDialect, SqliteDialect
+from core.dialect import POSTGRES, SQLITE, SqlDialect, SqliteDialect
 from core.repository import Repository, RepositoryValidationError, repository_for
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +73,7 @@ def context() -> Iterator[DatabaseContext]:
 # ============================================================
 
 
+@pytest.mark.sqlite_only
 def test_sqlite_is_the_default_dialect(context: DatabaseContext) -> None:
     assert isinstance(context.database.dialect, SqliteDialect)
     assert repository_for(context, "Artists").dialect is context.database.dialect
@@ -236,6 +237,7 @@ def exercise(repository: Repository, label: str) -> dict[str, Any]:
     return results
 
 
+@pytest.mark.sqlite_only
 def test_every_statement_is_numbered_and_quoted_by_the_dialect(
     context: DatabaseContext,
 ) -> None:
@@ -258,6 +260,7 @@ def test_every_statement_is_numbered_and_quoted_by_the_dialect(
     assert any("[Artists]" in sql for sql, _ in statements)
 
 
+@pytest.mark.sqlite_only
 def test_update_numbers_the_key_after_the_assigned_values(
     context: DatabaseContext,
 ) -> None:
@@ -283,6 +286,7 @@ def test_update_numbers_the_key_after_the_assigned_values(
     assert re.search(r"WHERE \[ArtistID\] = \?3", update_sql)
 
 
+@pytest.mark.sqlite_only
 def test_a_different_dialect_gives_the_same_answers(
     context: DatabaseContext,
 ) -> None:
@@ -322,3 +326,95 @@ def test_a_dialect_must_implement_every_method() -> None:
 
     with pytest.raises(TypeError):
         Incomplete()  # type: ignore[abstract]
+
+
+# ============================================================
+# Ordering: a total order that is the same on every database
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    ("dialect", "data_type", "expected"),
+    [
+        (SQLITE, "TEXT", '"T"'),
+        (POSTGRES, "TEXT", '"T" COLLATE "C"'),
+        (POSTGRES, "text", '"T" COLLATE "C"'),
+        (POSTGRES, "INTEGER", '"T"'),
+        (POSTGRES, "REAL", '"T"'),
+        (POSTGRES, "DATETIME", '"T"'),
+    ],
+)
+def test_order_expression(dialect: SqlDialect, data_type: str, expected: str) -> None:
+    assert dialect.order_expression('"T"', data_type) == expected
+
+
+def _order(context: DatabaseContext, table: str, order_by: Any, descending: bool = False,
+           dialect: SqlDialect = SQLITE) -> str:
+    return Repository(context, table, dialect=dialect)._order_sql(order_by, descending)
+
+
+def test_no_ordering_asked_for_means_none_is_added(context: DatabaseContext) -> None:
+    assert _order(context, "Songs", None) == ""
+
+
+def test_ties_are_broken_by_the_primary_key(context: DatabaseContext) -> None:
+    assert _order(context, "Songs", "Title") == ' ORDER BY "Title" ASC, "SongID" ASC'
+    assert _order(context, "Artists", ["Surname", "Name"]) == (
+        ' ORDER BY "Surname", "Name" ASC, "ArtistID" ASC'
+    )
+
+
+def test_ordering_by_the_key_itself_adds_nothing(context: DatabaseContext) -> None:
+    assert _order(context, "Songs", "SongID") == ' ORDER BY "SongID" ASC'
+
+
+def test_the_tie_break_stays_ascending_when_the_order_is_descending(
+    context: DatabaseContext,
+) -> None:
+    assert _order(context, "Songs", "Title", descending=True) == (
+        ' ORDER BY "Title" DESC, "SongID" ASC'
+    )
+
+
+def test_a_table_without_a_single_key_gets_no_tie_break(context: DatabaseContext) -> None:
+    assert _order(context, "Sing", "ArtistID") == ' ORDER BY "ArtistID" ASC'
+
+
+def test_postgres_sorts_text_by_bytes_but_not_numbers(context: DatabaseContext) -> None:
+    text = _order(context, "Songs", ["Title", "BPM"], dialect=POSTGRES)
+
+    assert text == ' ORDER BY "Title" COLLATE "C", "BPM" ASC, "SongID" ASC'
+
+
+def test_equal_titles_come_back_in_key_order(context: DatabaseContext) -> None:
+    songs = repository_for(context, "Songs")
+    keys = [songs.insert({"Title": "ZzzOrderTie"}, commit=True) for _ in range(3)]
+
+    try:
+        found = songs.find({"Title": "ZzzOrderTie"}, order_by="Title")
+        assert [r["SongID"] for r in found] == sorted(keys)
+
+        found = songs.find({"Title": "ZzzOrderTie"}, order_by="Title", descending=True)
+        assert [r["SongID"] for r in found] == sorted(keys)  # ties stay in key order
+    finally:
+        for key in keys:
+            songs.delete(key, commit=True)
+
+
+def test_text_is_ordered_by_bytes_on_every_database(context: DatabaseContext) -> None:
+    """Capitals before lower case, as SQLite sorts - not 'apple' before 'Banana'."""
+
+    artists = repository_for(context, "Artists")
+    keys = [artists.insert({"Surname": s}, commit=True) for s in ("zzzorder-apple", "ZZZORDER-Banana", "zzzorder-Cherry")]
+
+    try:
+        found = artists.find({}, order_by="Surname")
+        mine = [
+            r["Surname"]
+            for r in found
+            if (r["Surname"] or "").lower().startswith("zzzorder")
+        ]
+        assert mine == ["ZZZORDER-Banana", "zzzorder-Cherry", "zzzorder-apple"]
+    finally:
+        for key in keys:
+            artists.delete(key, commit=True)

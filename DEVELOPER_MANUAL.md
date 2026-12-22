@@ -339,7 +339,6 @@ A mixin uses attributes created in `MainWindow.__init__` or in another mixin, an
 - `main.py` re-exports the names other code imports from it (`__all__`: `MainWindow`, `main`, `run_startup_tasks`, `MAIN_TABLES`, `SOFT_FOREIGN_KEYS`, `REPORT_DEFINITIONS`, ...).
 - A test cannot patch a name in `main` to affect code that now lives in `ui/`. Patch the real object instead: `PySide6.QtWidgets.QMessageBox.question`, `PySide6.QtWidgets.QFileDialog.getSaveFileName`, or the module that uses the name (`ui.window_state.apply_theme`).
 - The mixins do not import `main` (that would be circular); they import `ui.base` and `ui.common`.
-- `ui/` also contains empty placeholder files from the original project scaffold (`artist_page.py`, `dialogs.py`, `main_window.py`, `program_page.py`, `record_page.py`, `song_page.py`, `style_page.py`). Nothing imports them.
 
 ## 19. UI Layer
 
@@ -412,40 +411,84 @@ The transaction tests cover insert/update/delete with both commit and rollback b
 
 ## 22. Portability to Other Databases
 
-The application is meant to be reusable on other databases (Access, Oracle) and for other collections. This section records where SQLite is actually used, what another database would have to replace, and which assumptions about the data and schema the code makes. It was written from the code, and the points marked *checked* are enforced by tests.
+The application runs on **SQLite** (the default) and **PostgreSQL** (see PostgreSQL Backend). This section records where database-specific code lives, what a further backend has to provide, and which assumptions about the data and schema the code makes. The points marked *checked* are enforced by tests.
 
-### Where SQLite lives
-SQLite is confined to the database layer. Everything above it, meaning every service, the window, export, import, artwork and undo, contains **no SQL**.
+### Where database-specific code lives
+Everything above the database layer, meaning every service, the window, export, import, artwork and undo, contains **no SQL**.
 
-| Place | What is SQLite-specific |
+| Place | What is database-specific |
 | --- | --- |
-| `core/database.py` (about 560 lines) | The only module that imports `sqlite3`. Connecting, `PRAGMA foreign_keys`, `BEGIN`, mapping errors to `ConnectionError` / `QueryError`, schema introspection (`PRAGMA table_info`, `foreign_key_list`, `index_list`, `sqlite_master`), rows as `sqlite3.Row`, and `integrity_check` (`PRAGMA integrity_check`, used by the repository tests). |
-| `core/dialect.py` | `SqlDialect` says how a database spells the three things that differ in the SQL the repository writes: value placeholders, identifier quoting and `LIMIT` / `OFFSET`. `SqliteDialect` (`?`, `"double quotes"`, `LIMIT n OFFSET m` with SQLite's `LIMIT -1`) is the only place those are written. `DatabaseManager.dialect` declares which dialect a database uses. |
-| `core/repository.py` (about 980 lines) | Builds all the SQL statements, but takes the placeholder, the quoting and the paging text from `self.dialect` (the database's own unless one is passed in). The statements themselves are plain `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `COUNT(*)`. |
-| `core/schema.py`, `core/relationships.py` | Built from what the database layer reports. Rule names such as `NO ACTION` and declared type names such as `INTEGER` are SQLite's; `_has_numeric_affinity()` recognises numeric types by name fragments (`INT`, `REAL`, `NUM`, `DEC`, ...). |
-| `core/backup.py` | Copies the database file, which suits SQLite and a closed Access file, not a database server. |
+| `core/database.py` | `BaseDatabaseManager` (the contract, see below, and what every backend shares: one instance per backend, the transaction wrapper, query timing, schema helpers derived from `columns()` and `foreign_keys()`) and `DatabaseManager`, the SQLite backend. The only module that imports `sqlite3`: connecting, `PRAGMA foreign_keys`, `BEGIN`, schema introspection with `PRAGMA`, `sqlite_master`, rows as `sqlite3.Row`. |
+| `core/postgres.py` | `PostgresDatabaseManager`, the PostgreSQL backend. The only module that imports `psycopg`. |
+| `core/dialect.py` | `SqlDialect` says how a database spells what differs in the SQL the repository writes: value placeholders, identifier quoting, `LIMIT` / `OFFSET`, how a new row's key is learned (`RETURNING`), and how a text column is sorted. `SqliteDialect` and `PostgresDialect` are the only places those are written. Each manager declares its dialect. |
+| `core/backend.py` | `create_database_manager()`: the one place that knows which backends exist; reads `config.DATABASE_BACKEND`. psycopg is imported only when PostgreSQL is chosen. |
+| `core/repository.py` | Builds all the SQL statements, but takes placeholders, quoting, paging, `RETURNING` and sort keys from `self.dialect`. The statements themselves are plain `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `COUNT(*)`. |
+| `core/schema.py`, `core/relationships.py` | Built from what the manager reports. The vocabulary is SQLite's: type names such as `INTEGER`, rule names such as `NO ACTION`. `_has_numeric_affinity()` recognises numeric types by name fragments, and the form picks its widgets the same way (`date`, `int`, `real`). A backend translates its own type names into this vocabulary. |
+| `core/backup.py` | Copies the SQLite database file. Skipped for other backends (see `run_startup_tasks`). |
 
-### The interface the upper layers really use
-Of everything `DatabaseManager` offers, the layers above it call only these: `connect`, `disconnect`, `commit`, `execute`, `fetchone`, `fetchall`, `transaction`, and the schema reads `tables`, `columns`, `foreign_keys`, `indexes` and `primary_key`. That is the seam, together with the `dialect` attribute. A new backend has to provide those, returning rows that can be indexed by column name, and reports problems as `QueryError` / `ConnectionError`. `integrity_check` is SQLite's own check and is called only by the repository tests, so a second backend would need an equivalent for those tests. The unused SQLite-only helpers that used to sit beside it (`vacuum`, `analyze`, `sqlite_version`, `database_size` and the `info()` summary that read them) were removed.
+### The contract: `BaseDatabaseManager`
+A backend is a subclass that provides these abstract methods, and the class cannot be created without them: `connect`, `disconnect`, `commit`, `rollback`, `begin`, `execute` (returns a cursor), `executemany`, `tables`, `columns`, `foreign_keys`, `indexes`, `table_exists`, `count`, `exists`, `integrity_check`, the `last_insert_id` property, and a `dialect`. Rows from `fetchone` / `fetchall` and the schema methods must be indexable by column name; problems are reported as `QueryError` / `ConnectionError`. The schema methods return rows shaped like SQLite's `PRAGMA` output (`columns`: cid, name, type, notnull, dflt_value, pk; `foreign_keys`: id, seq, table, from, to, on_update, on_delete, match; `indexes`: seq, name, unique, origin, partial). `integrity_check()` returns `"ok"` when the database is sound; what "sound" means is the backend's own.
 
-### What it would take
-1. Write the backend's manager: connect from a connection string (today `DatabaseManager` and `config.DATABASE_FILE` assume a file path), read that database's own catalog for the schema calls, and translate its errors.
-2. Write a `SqlDialect` for it (three small methods) and declare it as the new manager's `dialect`. `Repository` already asks the dialect for everything, so nothing in it changes. Numbered placeholders such as Oracle's `:1` are supported: the repository passes each placeholder's position within the statement.
-3. Give the new backend its own backup method, and its own test database. The test fixtures currently point at SQLite files.
-4. Review the assumptions below.
+### Adding another backend (for example Oracle)
+Use `core/postgres.py` as the template.
+1. Subclass `BaseDatabaseManager`: connect from a connection string, run SQL, read that database's catalog for `tables` / `columns` / `foreign_keys` / `indexes`, and translate its errors. Report column types in the application's vocabulary, and give dates and times to the application as text.
+2. Write a `SqlDialect`: the placeholder (numbered styles such as Oracle's `:1` are supported; the repository passes each placeholder's position), identifier quoting, paging (Oracle: `OFFSET m ROWS FETCH NEXT n ROWS ONLY`), `returning_clause`, and `order_expression` if text would otherwise sort by locale.
+3. Add it to `core/backend.py` and its driver to a requirements file.
+4. Give it a way to copy the data in (`tools/migrate_to_postgres.py` is the model) and its own backup method.
+5. Run the whole suite on it through the harness (see PostgreSQL Backend, Testing). That run, not the reading of the code, is what proves a backend works.
 
 ### Assumptions to review for another database
-- **Dates are text.** `Programs.DateCreate` and similar columns hold text such as `2002-06-30 09:05:26`. The Discogs importer decides what changed by comparing `str(stored value)` with the file's text, so a real `DATE` column returning `datetime` objects would make every row look changed.
-- **Generated keys.** Keys are SQLite `INTEGER PRIMARY KEY` columns that fill themselves in, and SQLite may give a deleted row's number to a later row. Undo delete re-inserts a row with its original key, which an identity column declared `GENERATED ALWAYS` would refuse. The code copes with reused numbers by refusing an undo when the key is taken.
+- **Dates are text to the application.** `Programs.DateCreate` and similar columns reach the code as text such as `2002-06-30 09:05:26`. The Discogs importer decides what changed by comparing `str(stored value)` with the file's text. PostgreSQL stores real `timestamp` columns but hands them over as text (a loader in `core/postgres.py`); a backend that returned `datetime` objects would make every Discogs row look changed.
+- **Generated keys.** A single integer key fills itself in. SQLite may give a deleted row's number to a later row; PostgreSQL never does. Undo delete re-inserts a row under its original key, so the key column must accept explicit values (`GENERATED BY DEFAULT`, not `ALWAYS`); the code refuses an undo when the key has been taken.
 - **Foreign keys never cascade** (*checked* by `tests/test_schema_assumptions.py`, against both the real and the test database). Undo delete depends on it: a row that others depend on cannot be deleted, so a successful delete removes exactly one row. The same test checks that each main table has a single-column primary key.
+- **Row order is not a given.** SQL promises no order without `ORDER BY`, and when sorting by a title or surname it promises nothing about rows that tie. SQLite gave insertion order by accident and PostgreSQL gives physical order, which changes after an update. The repository therefore always adds the primary key as a last sort key (*checked*), and sorts text by bytes on PostgreSQL (`COLLATE "C"`), because many PostgreSQL servers sort by language rules ("apple" before "Banana") and SQLite compares bytes.
 - **Oracle details.** Quoted identifiers are case-sensitive; an empty string is the same as `NULL`; and columns such as `Catalog#` and `Collection Media Condition` must stay quoted. Identifiers are already always quoted.
 - **Whole-table reads.** The report, search and Discogs services read whole tables with `Repository.all()` and work in Python. That is fine for thousands of rows and would need database-side filtering for very large tables.
-- **The dialect is pinned by tests.** `tests/test_repository_dialect.py` checks SQLite's spelling, and runs the whole repository (insert, get, find with paging, count, update, delete) through a deliberately different dialect, with numbered `?1` placeholders and `[bracketed]` names, to prove nothing is written outside the dialect and that every statement numbers its values correctly. It cannot prove a real second database works; only trying one can.
 
 ### What is not about the database
 The services and the window are about *music*: table names, `MAIN_TABLES`, `SOFT_FOREIGN_KEYS`, `REPORT_DEFINITIONS`, the Discogs tab. A different collection (for example videos) would replace `services/` and those lists and keep `core/`. That follows the design choice of a generic engine with domain services on top.
 
-## 23. Foreign Keys and Integrity
+## 23. PostgreSQL Backend
+
+### Choosing it
+Two environment variables, so nothing about it (and no password) is kept in a file: `MCM_DATABASE_BACKEND=postgres` and `MCM_POSTGRES_DSN=postgresql://user:password@host:5432/dbname`. Without the first, the application uses SQLite exactly as before. The driver is optional (`pip install -r requirements-postgres.txt`); `core/backend.py` imports it only when PostgreSQL is chosen and says what to install if it is missing.
+
+### `core/postgres.py`
+- **Vocabulary.** The catalog's types are reported as the application's: `bigint` and `integer` as `INTEGER`, `double precision` as `REAL`, `timestamp` as `DATETIME`, `text` as `TEXT`. This matters: the form chooses a date picker or a number box from words in the type name.
+- **Dates as text.** A loader registered on the connection hands `timestamp`, `timestamptz` and `date` values over as the text PostgreSQL sends, as SQLite always did.
+- **Errors.** psycopg errors become `QueryError`. PostgreSQL refuses every statement after an error until a rollback, SQLite does not, so outside an explicit `transaction()` block the manager rolls back itself and the connection stays usable. Inside a block the block rolls back.
+- **Keys.** There is no session-wide "last row id" (`last_insert_id` is `None`). `Repository.insert` appends `RETURNING "key"` for a single-column key (`SqlDialect.returning_clause`) and returns what the database says, including for an explicit key (undo). A table with no single key returns `None`.
+- **Schema.** `columns`, `foreign_keys` and `indexes` read `information_schema` and `pg_catalog` and return rows shaped like SQLite's `PRAGMA` output. `integrity_check()` confirms every table can be read and no declared foreign key has an orphaned row.
+- **Safety.** `database_path` describes the connection without its password; the window and logs use it, never the connection string. Automatic backup is skipped (it copies the SQLite file, which is not the data in use); back the database up with `pg_dump`.
+- **Placeholders.** `%s`. The repository writes no literal `%`.
+
+### Ordering
+See "Row order is not a given" above. `Repository._order_sql()` is the one place ORDER BY is built. It was introduced after comparing the two databases cell by cell showed the Discogs list in a different order: releases by the same artist had been coming back in insertion order, which is an accident of how the legacy data was imported. The order among equal titles or surnames is now the key order, on both databases.
+
+### Known differences a user can see
+- Whole numbers in decimal columns show with a decimal point (`Val2026` `4` as `4.0`); SQLite stored them as integers. A date stored without a time (`2000-01-01`) shows as midnight.
+- Deleted keys are not reused.
+- Database error messages differ in wording.
+
+### `tools/migrate_to_postgres.py`
+`python -m tools.migrate_to_postgres --sqlite Musi.db --dsn ...` copies a SQLite file into PostgreSQL. It opens the SQLite file read-only (a test checks the file is byte-identical afterwards), creates the tables, copies the rows, then adds indexes, resets each identity sequence to the highest key, and adds the foreign keys. Types: `INTEGER` to `bigint` (a single integer key becomes `GENERATED BY DEFAULT AS IDENTITY`), `TEXT` to `text`, `REAL` and `NUMERIC` to `double precision` (so Python still gets floats, not `Decimal`), `DATETIME` to `timestamp`.
+
+SQLite is loosely typed, so values are converted where that is unambiguous (`'12'` in an integer column) and set to `NULL` where not, and a row whose key or required column would be empty is skipped. Everything is listed in the report; a whole number widened to a decimal is not counted, as it loses nothing. A foreign key whose existing rows have no parent is added `NOT VALID` (checked for new data only) and reported. Exit code: 0 complete, 1 finished with adjustments, 2 refused (for example tables already exist; use `--drop`).
+
+### Testing
+`MCM_TEST_BACKEND=postgres python -m pytest -q` runs the **same suite** on PostgreSQL. `tests/conftest.py` gets a PostgreSQL server (see below), migrates the production and test databases into it, and installs a manager that accepts the SQLite file paths the tests assign (`database.database = TEST_DATABASE`) and uses the PostgreSQL copy of that file. Tests that are about SQLite itself carry `@pytest.mark.sqlite_only` and are skipped there. `test_the_suite_runs_on_the_backend_it_was_asked_for` fails if a run quietly used the wrong database.
+
+Backend-specific tests, which run in either mode and skip when `psycopg` or a PostgreSQL server is unavailable: `tests/test_postgres_backend.py` (the schema seen the same way on both, keys, errors, transactions, integrity) and `tests/test_migration.py` (a real copy, untidy data, conversions, the command line). Shared fixtures: `pg_server`, `pg_dsn`, `pg_run`.
+
+**Which PostgreSQL the tests use.** Either of two, and without one the PostgreSQL tests are skipped (the SQLite tests are unaffected):
+- a throwaway server from `pgserver`: `pip install -r requirements-pgserver.txt`. It is a separate, opt-in file because it is not published for every platform and Python version (it could not be installed on one Windows machine), and an optional helper must never make `pip install -r requirements-dev.txt` fail;
+- a server you already have: set `MCM_TEST_POSTGRES_ADMIN_DSN` to a connection string for a user allowed to create databases, for example in PowerShell `$env:MCM_TEST_POSTGRES_ADMIN_DSN = "postgresql://postgres:password@localhost:5432/postgres"`. If it is set but unusable the tests **error with the reason** instead of skipping, so a typo cannot make them quietly disappear.
+
+On an existing server the tests create databases named `mcm_test_...` and drop them afterwards (`DROP DATABASE ... WITH (FORCE)`; the helpers refuse any name without that prefix, and a leftover from an interrupted run is replaced). Use a development server, not one whose data matters.
+
+Not covered: a PostgreSQL server that sorts by language rules (the test server has only the byte-order collation; the `COLLATE "C"` clause is tested as text and for its result on a byte-order server), PostgreSQL versions other than the one `pgserver` ships (16), Windows, SSL, and connection loss.
+
+## 24. Foreign Keys and Integrity
 
 SQLite foreign-key enforcement is part of the tested architecture.
 
@@ -455,7 +498,7 @@ Database integrity checks are also part of the test coverage.
 
 All foreign keys are `NO ACTION`: nothing cascades, and a row that other rows depend on cannot be deleted. Undo delete relies on this, and `tests/test_schema_assumptions.py` checks it (see Portability to Other Databases).
 
-## 24. Testing
+## 25. Testing
 
 The normal verification command is:
 
@@ -469,6 +512,7 @@ Tests cover the repository, CRUD, validation, composite keys, transactions, fore
 
 ### Conventions
 - **Assumption tests.** `tests/test_schema_assumptions.py` (no cascading foreign keys, single-column keys on the main tables) runs against the real database read-only as well as the test copy; `tests/test_repository_dialect.py` pins the SQL dialect and exercises the repository through another one. Both explain what to do if they fail.
+- **Two backends.** The same suite runs on SQLite (the default) and, with `MCM_TEST_BACKEND=postgres`, on PostgreSQL. A test that is about SQLite itself must be marked `@pytest.mark.sqlite_only`; see PostgreSQL Backend.
 - **Test database.** Tests that write use `tests/Musi_crud_test.db`, never `Musi.db`. In window tests use the `crud_window` fixture, which constructs `MainWindow` and then points it at that database.
 - **`crud_window` caveat.** `MainWindow` loads its first table from the production database before the fixture redirects it. Call `load_table_data()` yourself after creating rows, and remember that `_navigate_to_related_value()` only reloads if the table combo's selection really changes.
 - **Never assume production data.** `Musi.db` changes as it is used (a report that had rows can become empty). Create synthetic rows with an unmistakable prefix such as `Zzz`, assert on those, and delete them in `finally`. Assert before/after differences, not absolute counts.
@@ -480,7 +524,7 @@ Tests cover the repository, CRUD, validation, composite keys, transactions, fore
 - **Qt items.** Read what you need from a `QTableWidgetItem` before triggering anything that rebuilds the table; the item is deleted by the rebuild.
 - Running the tests changes `Musi.db` and `Musi_crud_test.db` slightly. Restore them with `git checkout -- Musi.db tests/Musi_crud_test.db` before committing, and add files to git by name.
 
-## 25. Development Workflow
+## 26. Development Workflow
 
 A safe development cycle is:
 
@@ -496,7 +540,7 @@ A safe development cycle is:
 
 Keeping commits aligned with completed, passing milestones makes regressions easier to identify.
 
-## 26. Rules for Future Development
+## 27. Rules for Future Development
 
 ### Do not bypass `DatabaseManager`
 Do not introduce independent `sqlite3.connect(...)` calls in application code.
@@ -513,7 +557,7 @@ Use schema and relationship metadata rather than scattering table structure thro
 ### Keep UI database-agnostic
 The UI should ask services to perform application operations rather than constructing SQL.
 
-## 27. State of `main.py`
+## 28. State of `main.py`
 
 The goal set out earlier has been reached: `main.py` contains no SQL. Every table load, save and delete goes through `Repository`; related records go through `core.relationships` and `core.relationship_operations`; behavior with rules (schedules, Discogs, reports, search, import) goes through a service. What `main.py` still asks of `DatabaseManager` is schema metadata only (`columns()`, `primary_key()`).
 
@@ -537,7 +581,7 @@ Known loose ends:
 
 - Not every Qt dialog path is covered by tests.
 
-## 28. Adding a New Entity
+## 29. Adding a New Entity
 
 Preferred sequence:
 
@@ -551,7 +595,7 @@ Preferred sequence:
 8. Run `pytest -q`.
 9. Wire the UI only after the infrastructure tests pass.
 
-## 29. Database Architecture at a Glance
+## 30. Database Architecture at a Glance
 
 ```text
                          APPLICATION
@@ -589,7 +633,7 @@ Preferred sequence:
                  SQLite
 ```
 
-## 30. Final Architectural Principle
+## 31. Final Architectural Principle
 
 > **Application behavior belongs above the database infrastructure; database mechanics belong below it.**
 

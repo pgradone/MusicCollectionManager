@@ -49,6 +49,8 @@ def startup_env(
     monkeypatch.setattr(config, "BACKUP_FOLDER", paths["backups"])
     monkeypatch.setattr(config, "LOG_FOLDER", paths["logs"])
     monkeypatch.setattr(config, "AUTO_BACKUP", True)
+    # These tests are about backing up the SQLite file.
+    monkeypatch.setattr(config, "DATABASE_BACKEND", "sqlite")
     monkeypatch.setattr(config, "MAX_BACKUPS", 30)
 
     root = logging.getLogger()
@@ -168,3 +170,21 @@ def test_disabled_backups_are_reported_as_skipped_even_with_a_backup_today(
     log_text = read_log(startup_env)
     assert "Automatic backup skipped (disabled" in log_text
     assert len(list(startup_env["backups"].glob("Musi_*.db"))) == 1
+
+
+def test_another_database_is_not_backed_up_by_copying_the_sqlite_file(
+    startup_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On PostgreSQL the SQLite file is not the data in use; a copy of it
+    would be a misleading backup."""
+
+    monkeypatch.setattr(config, "DATABASE_BACKEND", "postgres")
+
+    app_main.run_startup_tasks()
+
+    assert not startup_env["backups"].exists() or not list(
+        startup_env["backups"].glob("Musi_*.db")
+    )
+    log_text = read_log(startup_env)
+    assert "skipped for the postgres database" in log_text
+    assert "pg_dump" in log_text

@@ -20,7 +20,8 @@ Compatible with Python 3.14 and Pylance Strict.
 
 from __future__ import annotations
 
-from core.database import DatabaseManager
+from core.backend import create_database_manager
+from core.database import BaseDatabaseManager
 from core.schema import SchemaManager
 
 
@@ -35,7 +36,7 @@ class DatabaseContext:
 
     def __init__(
         self,
-        database: DatabaseManager | None = None,
+        database: BaseDatabaseManager | None = None,
     ) -> None:
         """
         Create a database context.
@@ -51,7 +52,7 @@ class DatabaseContext:
         self.database = (
             database
             if database is not None
-            else DatabaseManager()
+            else create_database_manager()
         )
 
         self.schema = SchemaManager(

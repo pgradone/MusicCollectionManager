@@ -143,6 +143,54 @@ class Repository:
         return self.count()
 
     # =====================================================
+    # Ordering
+    # =====================================================
+
+    def _order_sql(
+        self,
+        order_by: str | Sequence[str] | None,
+        descending: bool,
+    ) -> str:
+        """
+        The ORDER BY clause ("" when no ordering was asked for).
+
+        Rows that tie on the requested columns would otherwise come back
+        in whatever order the database happens to use - SQLite's
+        insertion order, PostgreSQL's physical order - so the primary key
+        is added as a last sort key. Among equal titles or surnames the
+        order is then the key order, the same on every database, instead
+        of an accident of how the rows were once inserted.
+        """
+
+        if order_by is None:
+            return ""
+
+        order_columns = [order_by] if isinstance(order_by, str) else list(order_by)
+
+        self._validate_order_columns(order_columns)
+
+        direction = "DESC" if descending else "ASC"
+        actual = [self._actual_column_name(column) for column in order_columns]
+
+        keys = []
+        for name in actual:
+            column = self.table.column(name)
+            keys.append(
+                self.dialect.order_expression(
+                    self._quote_identifier(name),
+                    column.data_type if column is not None else "",
+                )
+            )
+
+        sql = " ORDER BY " + ", ".join(keys) + f" {direction}"
+
+        key = self.primary_key_columns
+        if len(key) == 1 and key[0] not in actual:
+            sql += f", {self._quote_identifier(key[0])} ASC"
+
+        return sql
+
+    # =====================================================
     # SQL dialect: paging
     # =====================================================
 
@@ -402,24 +450,7 @@ class Repository:
 
         parameters: list[Any] = []
 
-        if order_by is not None:
-            if isinstance(order_by, str):
-                order_columns = [order_by]
-            else:
-                order_columns = list(order_by)
-
-            self._validate_order_columns(order_columns)
-
-            direction = "DESC" if descending else "ASC"
-
-            sql += " ORDER BY "
-            sql += ", ".join(
-                self._quote_identifier(
-                    self._actual_column_name(column)
-                )
-                for column in order_columns
-            )
-            sql += f" {direction}"
+        sql += self._order_sql(order_by, descending)
 
         paging_sql, paging_parameters = self._paging_sql(limit, offset, len(parameters) + 1)
         sql += paging_sql
@@ -489,24 +520,7 @@ class Repository:
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
 
-        if order_by is not None:
-            if isinstance(order_by, str):
-                order_columns = [order_by]
-            else:
-                order_columns = list(order_by)
-
-            self._validate_order_columns(order_columns)
-
-            direction = "DESC" if descending else "ASC"
-
-            sql += " ORDER BY "
-            sql += ", ".join(
-                self._quote_identifier(
-                    self._actual_column_name(column)
-                )
-                for column in order_columns
-            )
-            sql += f" {direction}"
+        sql += self._order_sql(order_by, descending)
 
         paging_sql, paging_parameters = self._paging_sql(limit, offset, len(parameters) + 1)
         sql += paging_sql
@@ -688,7 +702,21 @@ class Repository:
             f"VALUES ({placeholders})"
         )
 
+        returning = self.dialect.returning_clause(self.primary_key_columns)
+
         try:
+            if returning:
+                # The database hands back the new key itself (PostgreSQL).
+                row = self.db.fetchone(sql + returning, tuple(parameters))
+
+                if commit:
+                    self.db.commit()
+
+                if row is None:
+                    return None
+
+                return row[self.primary_key_columns[0]]
+
             self.db.execute(
                 sql,
                 tuple(parameters),

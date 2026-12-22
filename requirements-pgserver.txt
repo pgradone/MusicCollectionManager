@@ -1,0 +1,7 @@
+# Optional: a throwaway PostgreSQL server for the PostgreSQL tests, with
+# nothing to install or configure. It is not published for every platform
+# and Python version (it could not be installed on one Windows machine), so
+# it is not part of requirements-dev.txt. If pip cannot find it, use a
+# PostgreSQL you already have: set MCM_TEST_POSTGRES_ADMIN_DSN (see
+# tests/conftest.py).
+pgserver>=0.1

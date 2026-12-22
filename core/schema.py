@@ -34,8 +34,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.database import DatabaseManager
-
+from core.database import BaseDatabaseManager
 
 # =========================================================
 # Column metadata
@@ -232,7 +231,7 @@ class SchemaManager:
 
     def __init__(
         self,
-        database: DatabaseManager,
+        database: BaseDatabaseManager,
     ) -> None:
 
         self.db = database

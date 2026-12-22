@@ -380,3 +380,14 @@ def test_confirm_match_rejects_release_already_linked_elsewhere(
         _drop_release(context, "990012")
         _drop_record(context, first_id, first_artist)
         _drop_record(context, second_id, second_artist)
+
+
+def test_releases_are_listed_by_artist_then_title(discogs: DiscogsService) -> None:
+    """Releases by one artist used to come back in whatever order the
+    database liked (and it differed between databases)."""
+
+    releases = discogs.list_releases()
+    keys = [(r["Artist"] or "", r["Title"] or "") for r in releases]
+
+    assert len(keys) > 100
+    assert keys == sorted(keys)

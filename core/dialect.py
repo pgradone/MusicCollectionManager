@@ -24,6 +24,7 @@ database driver.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from typing import Any
 
 
@@ -59,6 +60,24 @@ class SqlDialect(ABC):
         `limit` and `offset` are None or already known to be >= 0.
         Returns ("", []) when both are None.
         """
+
+    def returning_clause(self, primary_key_columns: Sequence[str]) -> str:
+        """
+        Text to append to an INSERT so the database hands back the new
+        row's key, or "" when it reports the key another way (SQLite:
+        last_insert_rowid()). Only meaningful for a single-column key.
+        """
+
+        return ""
+
+    def order_expression(self, quoted_column: str, data_type: str) -> str:
+        """
+        How a column is written in an ORDER BY. The application sorts text
+        by its bytes (what SQLite does); a dialect whose database would
+        otherwise sort by the server's language rules says so here.
+        """
+
+        return quoted_column
 
 
 class SqliteDialect(SqlDialect):
@@ -108,3 +127,64 @@ class SqliteDialect(SqlDialect):
 
 
 SQLITE = SqliteDialect()
+
+
+class PostgresDialect(SqlDialect):
+    """PostgreSQL: '%s' placeholders, "double quoted" names, standard
+    LIMIT / OFFSET, and RETURNING to learn a new row's key."""
+
+    name = "PostgreSQL"
+
+    def placeholder(self, position: int) -> str:
+        # psycopg's "format" style: positional and not numbered. (A literal
+        # percent sign in generated SQL would have to be doubled; the
+        # repository writes none.)
+        return "%s"
+
+    def quote_identifier(self, identifier: str) -> str:
+        escaped = identifier.replace('"', '""')
+
+        return f'"{escaped}"'
+
+    def paging(
+        self,
+        limit: int | None,
+        offset: int | None,
+        first_position: int,
+    ) -> tuple[str, list[Any]]:
+        """``LIMIT n OFFSET m``; PostgreSQL accepts an OFFSET on its own."""
+
+        sql = ""
+        parameters: list[Any] = []
+
+        if limit is not None:
+            sql += f" LIMIT {self.placeholder(first_position)}"
+            parameters.append(limit)
+
+        if offset is not None:
+            sql += (
+                f" OFFSET "
+                f"{self.placeholder(first_position + len(parameters))}"
+            )
+            parameters.append(offset)
+
+        return sql, parameters
+
+    def returning_clause(self, primary_key_columns: Sequence[str]) -> str:
+        if len(primary_key_columns) != 1:
+            return ""
+
+        return f" RETURNING {self.quote_identifier(primary_key_columns[0])}"
+
+    def order_expression(self, quoted_column: str, data_type: str) -> str:
+        # A PostgreSQL server sorts text by its own language rules
+        # ("apple" before "Banana"); SQLite compares bytes. "C" is the
+        # byte order and exists in every PostgreSQL, so lists come out
+        # the same on both whatever the server's locale.
+        if data_type.upper() == "TEXT":
+            return f'{quoted_column} COLLATE "C"'
+
+        return quoted_column
+
+
+POSTGRES = PostgresDialect()
