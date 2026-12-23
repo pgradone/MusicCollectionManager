@@ -104,7 +104,7 @@ This is the **Browse** tab.
 Choose a table (Artists, Songs, Records, Programs or Styles) in the drop-down list. Its rows appear in the list; click a column heading to sort by that column. The **Search rows** box above the list hides the rows that do not contain what you type. It only filters the table you are looking at; to look everywhere, use the Search tab. **Refresh** (F5) reloads the data.
 
 ### Changing a record
-Click a row and its fields appear in the form on the right. Change them and press **Save** (Ctrl+S).
+Click a row and its fields appear in the form on the right, whose title names the table (for example **Artists record details**). Change them and press **Save** (Ctrl+S).
 
 To add a record press **New** (Ctrl+N), fill in the fields and press **Save**. **Clear** only empties the form; nothing stored is changed, but be aware that pressing Save afterwards adds a new record.
 

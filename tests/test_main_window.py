@@ -3122,3 +3122,46 @@ def test_every_row_of_the_shortcut_list_is_visible_in_every_look(
 
     assert table.verticalScrollBar().maximum() == 0
     dialog.close()
+
+
+# ============================================================
+# The form pane is named after the table (Milestone 10B)
+# ============================================================
+
+
+@pytest.mark.parametrize(
+    "table", ["Artists", "Songs", "Records", "Programs", "Styles"]
+)
+def test_the_form_pane_is_named_after_the_table(
+    window: MainWindow, table: str
+) -> None:
+    _select_table_via_combo(window, table)
+
+    assert window.form_group.title() == f"{table} record details"
+
+
+def test_the_form_pane_has_the_first_tables_name_at_startup(
+    window: MainWindow,
+) -> None:
+    assert window.current_table == "Artists"
+    assert window.form_group.title() == "Artists record details"
+
+
+def test_the_form_pane_title_follows_every_change_of_table(
+    window: MainWindow,
+) -> None:
+    for table in ("Songs", "Programs", "Songs", "Styles", "Artists"):
+        _select_table_via_combo(window, table)
+        assert window.form_group.title() == f"{table} record details"
+
+
+def test_the_form_pane_title_follows_a_jump_to_a_linked_record(
+    window: MainWindow,
+) -> None:
+    """Double-clicking a linked value opens the other table's record."""
+
+    _select_table_via_combo(window, "Records")
+    window._navigate_to_related_value("Artists", "ArtistID", "1")
+
+    assert window.current_table == "Artists"
+    assert window.form_group.title() == "Artists record details"

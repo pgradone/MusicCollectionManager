@@ -29,6 +29,9 @@ class BrowseMixin(WindowBase):
     """The Browse tab: the record list, the form, saving, deleting and undo."""
 
     def _build_form_fields(self) -> None:
+        # The pane is named after the table it shows: "Artists record details".
+        self.form_group.setTitle(f"{self.current_table} record details")
+
         while self.form_layout.rowCount() > 0:
             self.form_layout.removeRow(0)
 
