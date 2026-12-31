@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -50,7 +51,7 @@ def source(tmp_path: Path) -> Path:
 
 
 def sqlite_rows(path: Path, table: str) -> list[tuple[Any, ...]]:
-    with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as connection:
+    with closing(sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)) as connection:
         return connection.execute(f'SELECT * FROM "{table}"').fetchall()
 
 
@@ -75,7 +76,7 @@ def test_every_table_and_row_is_copied(source: Path, pg_dsn: str) -> None:
     report = migrate(source, pg_dsn)
 
     assert report.ok, report.render()
-    with sqlite3.connect(source) as connection:
+    with closing(sqlite3.connect(source)) as connection:
         tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
     assert sorted(t.name for t in report.tables) == sorted(tables)
     for table in report.tables:
@@ -86,7 +87,7 @@ def test_every_table_and_row_is_copied(source: Path, pg_dsn: str) -> None:
 def test_every_value_is_the_same_after_the_copy(source: Path, pg_dsn: str) -> None:
     migrate(source, pg_dsn)
 
-    with sqlite3.connect(source) as connection:
+    with closing(sqlite3.connect(source)) as connection:
         tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
 
     for table in tables:
@@ -106,7 +107,7 @@ def test_the_source_file_is_never_changed(source: Path, pg_dsn: str) -> None:
 def test_keys_foreign_keys_and_indexes_are_created(source: Path, pg_dsn: str) -> None:
     migrate(source, pg_dsn)
 
-    with sqlite3.connect(source) as connection:
+    with closing(sqlite3.connect(source)) as connection:
         declared = sum(
             len({r[0] for r in connection.execute(f"PRAGMA foreign_key_list('{t[0]}')")})
             for t in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
@@ -153,7 +154,7 @@ def test_a_missing_source_is_refused(tmp_path: Path, pg_dsn: str) -> None:
 @pytest.fixture()
 def untidy(tmp_path: Path) -> Path:
     path = tmp_path / "untidy.db"
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c:
         c.executescript(
             """
             CREATE TABLE Parent (ParentID INTEGER PRIMARY KEY, Name TEXT);
@@ -174,6 +175,7 @@ def untidy(tmp_path: Path) -> Path:
             INSERT INTO Link VALUES ('a', 'b', 'ok'), ('c', NULL, 'half a key');
             """
         )
+        c.commit()
     return path
 
 

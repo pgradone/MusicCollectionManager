@@ -488,7 +488,24 @@ On an existing server the tests create databases named `mcm_test_...` and drop t
 
 Not covered: a PostgreSQL server that sorts by language rules (the test server has only the byte-order collation; the `COLLATE "C"` clause is tested as text and for its result on a byte-order server), PostgreSQL versions other than the one `pgserver` ships (16), Windows, SSL, and connection loss.
 
-## 24. Foreign Keys and Integrity
+## 24. Reading the Data from Microsoft Access
+
+Access is used as a **viewer** of the SQLite data, not as a database the application runs on. Nothing in the application changes: Access links to the SQLite file through the SQLite ODBC driver. (An Access *backend* was considered and not chosen; its main obstacles would be that Access SQL has no `OFFSET` and no `RETURNING`, that `TOP n` goes after `SELECT` and takes a literal, and that text sorts ignoring case and accents with no way to override it.)
+
+### `tools/snapshot_for_access.py`
+`python -m tools.snapshot_for_access` writes a read-only copy (default `exports/Musi_for_Access.db`) for Access to link to. It exists so that Access never touches the real file: Access's writes through ODBC would not pass the checks the application makes, and a second program on the same SQLite file invites "database is locked".
+- The original is opened `mode=ro` and read with SQLite's backup API, so the copy is consistent even while the application has the file open, and holds only committed data.
+- The copy is built in a temporary file, checked (`PRAGMA integrity_check`, and the same row count for every table), and only then moved into place, so a failure leaves the previous copy intact.
+- It is set to `journal_mode = DELETE`: a file in WAL mode cannot be opened read-only.
+- It is marked read-only with the operating system's attribute (`--writable` leaves it editable). A refresh clears the attribute on the old copy first; if Access has the file open the replace fails and the message says to close Access.
+- **Every connection is closed explicitly** (`contextlib.closing`). `with sqlite3.connect(...)` only commits and leaves the connection open. Windows will not replace or delete a file that anything still has open (SQLite opens files without allowing it), so the first version of this tool left a handle on the finished copy and every *refresh* failed with "Access is denied" on Windows, while Linux, which allows replacing an open file, never showed it. Two tests guard this on Linux: one looks for a handle left on the copy (`/proc/self/fd`), one imitates Windows by refusing to replace an open file.
+
+### What was checked, and what was not
+Checked with the same SQLite ODBC driver family on Linux (unixODBC and `libsqliteodbc`, through pyodbc) against the real database: all 11 tables are visible, every primary key (including the composite keys of `Sing`, `Belong`, `Contain` and `Schedule`) and all 8 foreign keys are reported, no column is reported as a 64-bit integer (the usual cause of `#Deleted` in Access), `TEXT` columns are reported as long text, and all 2,169 values in the four `DATETIME` columns are read as real dates. A read of the read-only copy through the driver and a three-table join also worked.
+
+**Not checked:** Access itself (its linking dialog, how it displays the columns, the 32/64-bit driver match). That requires Windows and Access. The user manual's steps follow Access's documented menus and have not been run from here.
+
+## 25. Foreign Keys and Integrity
 
 SQLite foreign-key enforcement is part of the tested architecture.
 
@@ -498,7 +515,7 @@ Database integrity checks are also part of the test coverage.
 
 All foreign keys are `NO ACTION`: nothing cascades, and a row that other rows depend on cannot be deleted. Undo delete relies on this, and `tests/test_schema_assumptions.py` checks it (see Portability to Other Databases).
 
-## 25. Testing
+## 26. Testing
 
 The normal verification command is:
 
@@ -522,9 +539,10 @@ Tests cover the repository, CRUD, validation, composite keys, transactions, fore
 - **Logging.** `initialise_logger()` changes the root logger, a process-wide singleton. Restore its handlers and level afterwards.
 - **Key presses.** To test a real key combination, show and activate the window, send it with `QTest.keyClick`, and `hide()` the window afterwards. Do not `close()` it: closing disconnects the shared database.
 - **Qt items.** Read what you need from a `QTableWidgetItem` before triggering anything that rebuilds the table; the item is deleted by the rebuild.
+- **Windows and open files.** Never use `with sqlite3.connect(...) as c:` to manage a connection; it does not close it. Use `with contextlib.closing(sqlite3.connect(...)) as c:` (and `c.commit()` where it writes). An unclosed connection is invisible on Linux and macOS and breaks replacing, deleting and cleaning up files on Windows.
 - Running the tests changes `Musi.db` and `Musi_crud_test.db` slightly. Restore them with `git checkout -- Musi.db tests/Musi_crud_test.db` before committing, and add files to git by name.
 
-## 26. Development Workflow
+## 27. Development Workflow
 
 A safe development cycle is:
 
@@ -540,7 +558,7 @@ A safe development cycle is:
 
 Keeping commits aligned with completed, passing milestones makes regressions easier to identify.
 
-## 27. Rules for Future Development
+## 28. Rules for Future Development
 
 ### Do not bypass `DatabaseManager`
 Do not introduce independent `sqlite3.connect(...)` calls in application code.
@@ -557,7 +575,7 @@ Use schema and relationship metadata rather than scattering table structure thro
 ### Keep UI database-agnostic
 The UI should ask services to perform application operations rather than constructing SQL.
 
-## 28. State of `main.py`
+## 29. State of `main.py`
 
 The goal set out earlier has been reached: `main.py` contains no SQL. Every table load, save and delete goes through `Repository`; related records go through `core.relationships` and `core.relationship_operations`; behavior with rules (schedules, Discogs, reports, search, import) goes through a service. What `main.py` still asks of `DatabaseManager` is schema metadata only (`columns()`, `primary_key()`).
 
@@ -581,7 +599,7 @@ Known loose ends:
 
 - Not every Qt dialog path is covered by tests.
 
-## 29. Adding a New Entity
+## 30. Adding a New Entity
 
 Preferred sequence:
 
@@ -595,7 +613,7 @@ Preferred sequence:
 8. Run `pytest -q`.
 9. Wire the UI only after the infrastructure tests pass.
 
-## 30. Database Architecture at a Glance
+## 31. Database Architecture at a Glance
 
 ```text
                          APPLICATION
@@ -633,7 +651,7 @@ Preferred sequence:
                  SQLite
 ```
 
-## 31. Final Architectural Principle
+## 32. Final Architectural Principle
 
 > **Application behavior belongs above the database infrastructure; database mechanics belong below it.**
 
